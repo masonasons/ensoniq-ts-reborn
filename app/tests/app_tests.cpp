@@ -17,19 +17,31 @@
 #include <cstring>
 #include <functional>
 #include <thread>
+#include <typeinfo>
+
+#include <iterator>
+#include <set>
 
 #include "../source/AppSettings.h"
+#include "../source/AudioMidiSettings.h"
 #include "../source/CdDrive.h"
 #include "../source/DiskDrive.h"
+#include "../source/KeyMap.h"
 #include "../source/MemoryFile.h"
 #include "../source/PanelEditor.h"
 #include "../source/Processor.h"
 #include "../source/RomFolder.h"
+#include "../source/SettingsPage.h"
+#include "../source/Speech.h"
 #include "app/analog_map.h"
+#include "app/display_speech.h"
 #include "app/panel_layout.h"
 #include "ts/panel.h"
 
 namespace {
+
+// Everything the app would have said through Prism (A132): main() sends every Speech here, so no check speaks.
+std::vector<juce::String> said;
 
 // Exact float equality is meant where two identical computations are compared; this form does not trip -Wfloat-equal.
 inline bool feq(float a, float b) { return !(a < b) && !(a > b); }
@@ -819,6 +831,16 @@ void romFolderOrder(const juce::File& dir) {
     // beside beats the package
     dummyRoms(contents.getChildFile("x86_64-win/roms"));
     CHECK(is(findRomFolder({}, plugin), contents.getChildFile("x86_64-win/roms"), true));
+    // A134: a Mac .app with no ROMs inside: "roms" beside the .app, stored
+    const auto mac = dir.getChildFile("mac");
+    mac.getChildFile("TS Reborn.app/Contents/MacOS").createDirectory();
+    dummyRoms(mac.getChildFile("roms"));
+    CHECK(is(findRomFolder({}, mac.getChildFile("TS Reborn.app/Contents/MacOS/TS Reborn")), mac.getChildFile("roms"),
+             true));
+    // ... but the package's own ROMs come first, not stored
+    dummyRoms(mac.getChildFile("TS Reborn.app/Contents/Resources/roms"));
+    CHECK(is(findRomFolder({}, mac.getChildFile("TS Reborn.app/Contents/MacOS/TS Reborn")),
+             mac.getChildFile("TS Reborn.app/Contents/Resources/roms"), false));
 }
 
 // processor_aux_bus_off_mixes_into_main (A109): two processors get the same blocks. After the boot the
@@ -1037,6 +1059,213 @@ void editor(const juce::File& dir) {
     const float back = keyPeak(p, *ed, 60, 5), front = keyPeak(p, *ed, 60, 340);
     std::printf("  key peak back %.4f, front %.4f\n", back, front);
     CHECK(front > 2 * back && back > 0);
+    ed.reset();
+}
+
+int entryOf(const char* id) {
+    const auto& e = KeyMap::entries();
+    for (size_t i = 0; i < e.size(); ++i)
+        if (e[i].id == id) return static_cast<int>(i);
+    std::abort();
+}
+
+juce::KeyPress keyOf(int code, int mods = 0) { return juce::KeyPress(code, juce::ModifierKeys(mods), 0); }
+
+// key_map_rules (A135): every button, both patch buttons and the commands once; the buttons start unassigned and
+// the commands with their defaults; a key moves to the entry that takes it; Tab, Shift+Tab and Escape are refused;
+// the save text round-trips, keeps a cleared default cleared and gives a key named twice to the first entry; two
+// AppSettings on the one file do not undo each other's writes.
+void keyMapRules(const juce::File& dir) {
+    setSettingsDir(dir);
+    int buttons = 0, patches = 0, commands = 0;
+    std::set<juce::String> ids;
+    for (const auto& e : KeyMap::entries()) {
+        ids.insert(e.id);
+        buttons += e.target.kind == KeyTarget::Kind::Button;
+        patches += e.target.kind == KeyTarget::Kind::Patch;
+        commands += e.target.kind == KeyTarget::Kind::Command;
+    }
+    CHECK(buttons == static_cast<int>(std::size(ens::ts::kButtons)) && patches == 2 && commands == 7);
+    CHECK(ids.size() == KeyMap::entries().size());
+    KeyMap m;
+    for (size_t i = 0; i < KeyMap::entries().size(); ++i)
+        CHECK(m.key(static_cast<int>(i)).isValid() == (KeyMap::entries()[i].target.kind == KeyTarget::Kind::Command));
+
+    const int bank0 = entryOf("BANK0"), bank1 = entryOf("BANK1"), read = entryOf("READ_DISPLAY");
+    const int shift = juce::ModifierKeys::shiftModifier, ctrl = juce::ModifierKeys::ctrlModifier;
+    CHECK(m.assign(bank0, keyOf('j')) == -1);
+    CHECK(m.find(keyOf('J')) == bank0 && m.find(keyOf('j')) == bank0 && m.find(keyOf('J', shift)) == -1);
+    CHECK(m.assign(bank1, keyOf('J')) == bank0 && !m.key(bank0).isValid() && m.find(keyOf('J')) == bank1);
+    CHECK(m.assign(bank0, keyOf(juce::KeyPress::tabKey)) == -2 && !m.key(bank0).isValid());
+    CHECK(m.assign(bank0, keyOf(juce::KeyPress::tabKey, shift)) == -2);
+    CHECK(m.assign(bank0, keyOf(juce::KeyPress::escapeKey)) == -2);
+    CHECK(m.assign(bank0, keyOf(juce::KeyPress::tabKey, ctrl)) == -1);
+    const auto readKey = m.key(read);
+    CHECK(m.assign(bank0, readKey) == read && !m.key(read).isValid() && m.find(readKey) == bank0);
+    CHECK(KeyMap::describe({}) == "not set");
+    std::printf("  key descriptions: %s, %s\n", KeyMap::describe(readKey).toRawUTF8(),
+                KeyMap::describe(keyOf(juce::KeyPress::F1Key, juce::ModifierKeys::commandModifier)).toRawUTF8());
+
+    const auto loaded = KeyMap::load(m.save());
+    for (size_t i = 0; i < KeyMap::entries().size(); ++i)
+        CHECK(KeyMap::describe(loaded.key(static_cast<int>(i))) == KeyMap::describe(m.key(static_cast<int>(i))));
+    CHECK(!loaded.key(read).isValid());  // a cleared default stays cleared
+    const auto twice = KeyMap::load("BANK0=J\nBANK1=J\nNOT_AN_ENTRY=K\nBANK2=tab");
+    CHECK(twice.find(keyOf('J')) == bank0 && !twice.key(bank1).isValid() && twice.key(read).isValid());
+    CHECK(twice.find(keyOf('K')) == -1 && !twice.key(entryOf("BANK2")).isValid());
+
+    AppSettings a, b;
+    a.setKeyMap(m.save());
+    b.setRomFolder(dir);  // b read the file before a's write
+    b.setSpeechMode(SpeechMode::Never);
+    CHECK(AppSettings().keyMap() == m.save() && AppSettings().romFolder() == dir);
+    CHECK(AppSettings().speechMode() == SpeechMode::Never);
+}
+
+// panel_keys (A133, A135, A136), the editor offscreen on the real ROMs: mapped keys play Presets, Bank 3 and a
+// soft button as the clicks do, a held key's repeats are ignored and its release lets the button go; key help
+// says each key's entry and presses nothing; the speech commands say the display and the LEDs; the display's own
+// changes are never said offscreen, are said once settled when allowed, and not at all with speech set to Never.
+void panelKeys(const juce::File& dir) {
+    if (!realRoms(dir)) return;
+    KeyMap m;
+    m.assign(entryOf("PRESETS"), keyOf('P'));
+    m.assign(entryOf("BANK3"), keyOf('3'));
+    m.assign(entryOf("SOFT4"), keyOf('4'));
+    m.assign(entryOf("SOUNDS"), keyOf('S'));
+    AppSettings().setKeyMap(m.save());
+    AppSettings().setSpeechMode(SpeechMode::Automatic);
+    TsProcessor p;
+    if (!p.engine()) return;
+    p.prepareToPlay(48000, 480);
+    run(p, kBoot);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto& pe = static_cast<PanelEditor&>(*ed);
+    std::set<int> down;
+    pe.setKeyDownQueryForTests([&down](int code) { return down.count(code) > 0; });
+    const auto key = [&](int code) {  // held 100 ms, then 300 ms for the display
+        down.insert(code);
+        CHECK(pe.panelKey(keyOf(code)));
+        CHECK(pe.panelKey(keyOf(code)));  // the repeat a held key makes: used, and ignored
+        run(p, 100);
+        down.erase(code);
+        pe.keyStateChanged(false);
+        run(p, 300);
+    };
+    // The ticks an offscreen editor takes: the snapshot followed, nothing said by itself.
+    const auto ticks = [&](int ms) {
+        for (int t = 0; t < ms; t += 20) {
+            pe.tickForTests();
+            juce::Thread::sleep(20);
+        }
+    };
+    said.clear();
+    key('P');
+    key('3');
+    key('4');
+    CHECK(rowStarts(p, 1, "PSET"));
+    const auto leds = p.engine()->snapshot().panel.leds;
+    CHECK((leds >> 1 & 1u) && (leds >> 10 & 1u));
+    CHECK(!pe.panelKey(keyOf('Q')));  // not set: left to the host
+    ticks(300);
+    CHECK(said.empty());
+
+    // Key help: said, not done.
+    pe.runCommand(KeyCommand::KeyHelp);
+    CHECK(pe.keyHelp() && !said.empty() && said.back().startsWith("Key help on"));
+    down.insert('S');
+    CHECK(pe.panelKey(keyOf('S')));
+    run(p, 100);
+    down.erase('S');
+    pe.keyStateChanged(false);
+    run(p, 300);
+    CHECK(said.back() == "S: Sounds");
+    CHECK((p.engine()->snapshot().panel.leds >> 9 & 1u) == 0);  // Sounds was not pressed
+    CHECK(pe.panelKey(keyOf('Q')) && said.back() == "Q: not set");
+    CHECK(!pe.panelKey(keyOf(juce::KeyPress::tabKey)));  // Tab still moves the focus
+    CHECK(pe.panelKey(keyOf(juce::KeyPress::escapeKey)) && !pe.keyHelp() && said.back() == "Key help off");
+
+    // The speech commands, on the editor's snapshot.
+    pe.tickForTests();
+    char rows[2][40];
+    uint64_t under[2];
+    pe.displayRows(rows, under);
+    said.clear();
+    pe.runCommand(KeyCommand::ReadDisplay);
+    pe.runCommand(KeyCommand::ReadTopRow);
+    pe.runCommand(KeyCommand::ReadLeds);
+    std::printf("  said: \"%s\" / \"%s\"\n", said.size() > 0 ? said[0].toRawUTF8() : "",
+                said.size() > 2 ? said[2].toRawUTF8() : "");
+    CHECK(said.size() == 3 && said[0] == juce::String(ens::app::displayText(rows[0], rows[1], 40, under[0], under[1])));
+    CHECK(said.size() == 3 && said[1] == juce::String(ens::app::speakableRow(rows[0], 40, under[0])));
+    // A138: the soft button's pick is the OS's underline, said as "selected".
+    CHECK(said.size() == 3 && (under[0] | under[1]) != 0 && said[0].contains(" selected"));
+    CHECK(said.size() == 3 && said[2].contains("Presets") && said[2].contains("Bank 3"));
+
+    // Its own changes, as if in front: Sounds changes the display, said once it settles.
+    pe.setSpeakOffscreenForTests(true);
+    ticks(300);
+    said.clear();
+    key('S');
+    ticks(600);
+    pe.displayRows(rows, under);
+    const auto whole = ens::app::displayText(rows[0], rows[1], 40, under[0], under[1]);
+    std::printf("  display said: \"%s\"\n", said.empty() ? "" : said.back().toRawUTF8());
+    CHECK(said.size() == 1 && whole.find(said.back().toStdString()) != std::string::npos);
+    // Speech off by its key: saved, and the next change is not said.
+    pe.runCommand(KeyCommand::SpeechOnOff);
+    CHECK(AppSettings().speechMode() == SpeechMode::Never && said.back() == "Display speech off");
+    said.clear();
+    key('P');
+    ticks(600);
+    CHECK(said.empty());
+    pe.runCommand(KeyCommand::SpeechOnOff);
+    CHECK(AppSettings().speechMode() == SpeechMode::Automatic);
+
+    // The settings page's list as a screen reader reads it, and a key assigned there as the keyboard does it.
+    SettingsPage page(p);
+    // A137: every control the keyboard reaches has a title a screen reader says; the page's information is text.
+    juce::StringArray untitled;
+    std::function<void(juce::Component&)> walk = [&](juce::Component& c) {
+        for (auto* child : c.getChildren()) {
+            if (!child->isVisible()) continue;
+            // The title is what JUCE's handler says (it makes handlers only on screen, so the title is checked).
+            if (child->getWantsKeyboardFocus() && child->isAccessible() && child->getTitle().isEmpty())
+                untitled.add(juce::String(typeid(*child).name()) + " in " + c.getTitle());
+            walk(*child);
+        }
+    };
+    walk(page);
+    // The Standalone's audio page, on a device manager of its own (never initialised: nothing is opened or saved).
+    juce::AudioDeviceManager devices;
+    AudioMidiSettings audio(devices, {}, [] { return juce::String("TS line."); }, 1);
+    audio.setSize(600, audio.heightFor(600));
+    walk(audio);
+    for (const auto& u : untitled) std::printf("  untitled: %s\n", u.toRawUTF8());
+    CHECK(untitled.isEmpty());
+    CHECK(page.romText().startsWith("All six ROM files found."));
+    CHECK(audio.statusText().contains("TS line.") && audio.statusText().isNotEmpty());
+    std::printf("  audio status: %s\n", audio.statusText().replace("\n", " / ").toRawUTF8());
+    auto* model = page.keyList().getListBoxModel();
+    const int bank0 = entryOf("BANK0");
+    CHECK(model->getNameForRow(bank0) == "Bank 0, not set");
+    CHECK(model->getNameForRow(entryOf("BANK3")) == "Bank 3, 3");
+    page.assignKey(bank0);
+    CHECK(page.catching() == bank0);
+    CHECK(page.catchKey(keyOf(juce::KeyPress::tabKey)) && page.catching() == bank0);  // refused, still waiting
+    CHECK(page.catchKey(keyOf('3')) && page.catching() == -1);
+    const auto saved = KeyMap::load(AppSettings().keyMap());
+    CHECK(saved.find(keyOf('3')) == bank0 && !saved.key(entryOf("BANK3")).isValid());
+    CHECK(model->getNameForRow(bank0) == "Bank 0, 3" && model->getNameForRow(entryOf("BANK3")) == "Bank 3, not set");
+    page.assignKey(bank0);
+    CHECK(page.catchKey(keyOf(juce::KeyPress::escapeKey)) && page.catching() == -1);
+    CHECK(KeyMap::load(AppSettings().keyMap()).find(keyOf('3')) == bank0);
+    // The editor reads the page's change.
+    pe.settingsChanged();
+    said.clear();
+    pe.runCommand(KeyCommand::KeyHelp);
+    CHECK(pe.panelKey(keyOf('3')) && said.back() == "3: Bank 0");
+    pe.runCommand(KeyCommand::KeyHelp);
     ed.reset();
 }
 
@@ -1919,6 +2148,8 @@ void vst3(const juce::File& dir, const juce::File& bundle, bool ownRoms) {
 
 int main() {
     juce::ScopedJuceInitialiser_GUI gui;  // the VST3 host and editor need the message manager
+    // No check speaks through the user's screen reader: everything said is recorded instead (A132).
+    Speech::setSinkForTests([](const juce::String& text, bool) { said.push_back(text); });
     const auto dir =
         juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("tsr_app_tests", "", false);
     romFolder(dir.getChildFile("roms"));
@@ -1944,6 +2175,8 @@ int main() {
     romFolderInUse(dir.getChildFile("inuse"));
     auxBusOff(dir.getChildFile("buses"));  // not "aux": a reserved device name on Windows
     editor(dir.getChildFile("editor"));
+    keyMapRules(dir.getChildFile("keymap"));
+    panelKeys(dir.getChildFile("keys"));
     diskDrive(dir.getChildFile("disk"));
     cdDrive(dir.getChildFile("cd"));
     cdDriveLoads(dir.getChildFile("cd-loads"));

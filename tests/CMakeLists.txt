@@ -35,6 +35,7 @@ set(ENS_TEST_SOURCES
   test_app_engine.cpp
   test_app_panel_layout.cpp
   test_app_media.cpp
+  test_app_display_speech.cpp
 )
 
 add_executable(ens_tests ${ENS_TEST_SOURCES})

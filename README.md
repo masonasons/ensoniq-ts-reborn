@@ -6,7 +6,7 @@ This emulator was created by Anthony C. Bartman (@rommix0) with the assistance o
 
 An emulator of the Ensoniq TS-10 (1993), the Performance/Composition Synthesizer. The TS-12 is out of scope. It runs the instrument's own operating system, OS v3.10, from your ROM files on an emulated machine: a 68000-class CPU, the ES5506 OTTO wave chip, the ES5510 ESP effects chip and the 68681 DUART. Every screen, sound and effect comes from the original firmware, unmodified, played from a MIDI keyboard in a Standalone app or a VST3 instrument named "TS Reborn". It follows the method of [KS-32 Reborn](https://github.com/rommix0/ensoniq-ks32-reborn).
 
-**Status:** version 1.0.0. The TS-10 machine runs the unmodified OS v3.10 in a Standalone app and a VST3 instrument, "TS Reborn", with the front panel drawn and playable (Windows x64 and Linux x64; see [docs/tsapp.md](docs/tsapp.md), named `APP-GUIDE.md` in a release folder).
+**Status:** version 1.0.0. The TS-10 machine runs the unmodified OS v3.10 in a Standalone app and a VST3 instrument, "TS Reborn", with the front panel drawn and playable (Windows x64 and Linux x64, and macOS on Apple Silicon with an AU as well; see [docs/tsapp.md](docs/tsapp.md), named `APP-GUIDE.md` in a release folder). The display can be spoken through your screen reader or a system voice (using [Prism](https://github.com/ethindp/prism)), and every panel button can be given a computer key in Settings, with a key help mode to learn them.
 
 The floppy drive works: the OS reads and writes disk images (raw `.img`, `.gkh`, Giebler `.ede`/`.eda`) of its own and of the ASR-10 and EPS families, from the drive on the panel or `tsemu --disk`. The SP-4 SCSI board adds a CD-ROM drive at ID 4 (`.iso` or `.cue` images, read-only, in the app and `tsemu --cd`). VST3 projects can reload sampled sounds without needing to reload from the original disk images. `tsemu` boots the machine headless, renders a MIDI file to WAV and measures its speed.
 
@@ -14,13 +14,17 @@ The checks only a person can do (sound, the panel, the drives, a DAW) were done 
 
 ## The release folder
 
-`tools\dist.ps1` (Windows) and `tools/dist.sh` (Linux) build TS Reborn and write `dist/TS Reborn-1.0.0` (Linux: `-linux`): the program, the `TS Reborn.vst3` package, this README with its panel picture, the license, the app guide, and the six ROMs, beside the program and inside the VST3 package.
+`tools\dist.ps1` (Windows) and `tools/dist.sh` (Linux, macOS) build TS Reborn and write `dist/TS Reborn-1.0.0` (Linux: `-linux`, macOS: `-macos`): the program, the `TS Reborn.vst3` package (and on the Mac `TS Reborn.component`, the AU), this README with its panel picture, the license, the app guide, and the six ROMs, beside the program and inside the VST3 package (on the Mac, inside each bundle).
+
+The Mac folder is signed ad hoc only, not notarized: after downloading it, remove the quarantine once with `xattr -dr com.apple.quarantine` on the three bundles (see the app guide), then copy `TS Reborn.vst3` to `~/Library/Audio/Plug-Ins/VST3` and `TS Reborn.component` to `~/Library/Audio/Plug-Ins/Components`.
 
 On Windows it needs nothing installed: run the program, or copy `TS Reborn.vst3` to `C:\Program Files\Common Files\VST3`, and it finds its ROMs.
 
 The Linux folder (built on Ubuntu 24.04) needs glibc 2.38 or later (Ubuntu 24.04, Debian 13, Fedora 39 and newer) and the ALSA, fontconfig and freetype libraries a desktop system has; copy `TS Reborn.vst3` to `~/.vst3`.
 
 A release folder holds Ensoniq's ROMs (below).
+
+The program and the plugins include [Prism](https://github.com/ethindp/prism) v0.18.4 by Ethin Probst, unmodified, under the Mozilla Public License 2.0; its source is at that address (tag `v0.18.4`).
 
 ## The ROMs
 

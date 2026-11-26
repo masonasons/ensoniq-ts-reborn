@@ -1,6 +1,7 @@
 #include "PanelEditor.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <vector>
 
@@ -119,9 +120,37 @@ protected:
                        : k == ControlKind::Slider || k == ControlKind::Wheel                       ? R::slider
                        : k == ControlKind::Display                                                 ? R::staticText
                                                                                                    : R::image;
-        return std::make_unique<juce::AccessibilityHandler>(*this, role, actions());
+        auto v = value();
+        if (v == nullptr) return std::make_unique<juce::AccessibilityHandler>(*this, role, actions());
+        return std::make_unique<juce::AccessibilityHandler>(*this, role, actions(),
+                                                            juce::AccessibilityHandler::Interfaces{std::move(v)});
     }
     virtual juce::AccessibilityActions actions() { return {}; }
+
+public:
+    const Control& control() const { return c_; }
+
+protected:
+    // DECISION A133: a read-only text value for a screen reader's own review (the display's text, an LED's state).
+    virtual std::function<juce::String()> valueText() { return {}; }
+
+private:
+    class TextValue : public juce::AccessibilityTextValueInterface {
+    public:
+        explicit TextValue(std::function<juce::String()> f) : f_(std::move(f)) {}
+        bool isReadOnly() const override { return true; }
+        juce::String getCurrentValueAsString() const override { return f_(); }
+        void setValueAsString(const juce::String&) override {}
+
+    private:
+        std::function<juce::String()> f_;
+    };
+    std::unique_ptr<juce::AccessibilityValueInterface> value() {
+        auto f = valueText();
+        return f ? std::make_unique<TextValue>(std::move(f)) : nullptr;
+    }
+
+protected:
 
     PanelEditor& ed_;
     const Control& c_;
@@ -160,8 +189,9 @@ public:
             if (!latched_) set(false);
         }
     }
-    // Space presses the focused button while it is held.
+    // Space presses the focused button while it is held. The key map and key help come first (A135, A136).
     bool keyPressed(const juce::KeyPress& k) override {
+        if (ed_.panelKey(k, getTitle())) return true;
         if (k != juce::KeyPress::spaceKey) return false;
         if (gear_) {
             ed_.openSettings();
@@ -184,10 +214,20 @@ public:
     void focusGained(FocusChangeType) override { repaint(); }
     // DECISION A114: losing focus releases unlatched buttons. Closing the editor releases them all.
     void release(bool latchedToo) {
-        byMouse_ = byKey_ = false;
+        byMouse_ = byKey_ = byMap_ = false;
         if (latchedToo) latched_ = false;
         if (!latched_) set(false);
     }
+    // DECISION A135: a mapped key holds the button while it is down, alongside the mouse, Space and the latch: the
+    // button goes up when none of them holds it.
+    void hold(bool down) {
+        byMap_ = down;
+        if (down)
+            set(true);
+        else if (!latched_ && !byMouse_ && !byKey_)
+            set(false);
+    }
+    bool isDown() const { return want_; }
     // Sends the wanted state until the engine takes it: a full queue (A102) delays a press or a
     // release (the timer retries), never loses it.
     void sync() {
@@ -197,7 +237,7 @@ public:
     }
     // A new engine: nothing is held or latched, and the new engine is not told.
     void reset() {
-        want_ = down_ = latched_ = byMouse_ = byKey_ = false;
+        want_ = down_ = latched_ = byMouse_ = byKey_ = byMap_ = false;
         repaint();
     }
 
@@ -231,7 +271,7 @@ private:
     const bool gear_;
     const ens::app::Event::Kind kind_;
     // want_: what the mouse and keys ask for; down_: what the engine has been sent.
-    bool want_ = false, down_ = false, latched_ = false, byMouse_ = false, byKey_ = false;
+    bool want_ = false, down_ = false, latched_ = false, byMouse_ = false, byKey_ = false, byMap_ = false;
 };
 
 class LedPart : public Part {
@@ -257,6 +297,16 @@ public:
         }
         g.setColour(on ? kLedOn : kLedOff);
         g.fillRoundedRectangle(r, 1.5f);
+    }
+
+private:
+    std::function<juce::String()> valueText() override {
+        return [this] {
+            const auto& s = ed_.snap();
+            if (c_.id == ens::app::kSeqLedId) return juce::String(s.seqLed ? "lit" : "off");
+            const uint32_t leds = s.panel.leds;
+            return juce::String((leds >> (16 + c_.id)) & 1u ? "flashing" : (leds >> c_.id) & 1u ? "lit" : "off");
+        };
     }
 };
 
@@ -313,6 +363,16 @@ public:
                 if (underline) g.fillRect(r.getX() + 1.5f, r.getBottom() - 2.5f, cell - 3.0f, 2.0f);
             }
         }
+    }
+
+private:
+    std::function<juce::String()> valueText() override {
+        return [this] {
+            char rows[2][40];
+            uint64_t under[2];
+            ed_.displayRows(rows, under);
+            return juce::String(ens::app::displayText(rows[0], rows[1], 40, under[0], under[1]));
+        };
     }
 };
 
@@ -557,6 +617,25 @@ public:
             addAndMakeVisible(*p);
             parts_.push_back(std::move(p));
         }
+        // DECISION A135: Foot Switch 1's contacts have no control on the panel; a mapped key holds them through
+        // parts that are never shown, so they post, retry and release as the buttons do.
+        using ens::ts::Button;
+        static const Control foot[2] = {
+            {ControlKind::Button, static_cast<int>(Button::FootSwitch1Left), {0, 0, 1, 1}, "Foot switch 1 left"},
+            {ControlKind::Button, static_cast<int>(Button::FootSwitch1Right), {0, 0, 1, 1}, "Foot switch 1 right"}};
+        for (const auto& c : foot) {
+            hidden_.push_back(std::make_unique<ButtonPart>(ed, c));
+            buttons_.push_back(hidden_.back().get());
+        }
+    }
+
+    // The part a key map entry holds: a panel button, a patch select button or a foot switch contact.
+    ButtonPart* button(const KeyTarget& t) {
+        if (t.kind == KeyTarget::Kind::Command) return nullptr;
+        const auto kind = t.kind == KeyTarget::Kind::Patch ? ControlKind::Patch : ControlKind::Button;
+        for (auto* b : buttons_)
+            if (b->control().kind == kind && b->control().id == t.id) return b;
+        return nullptr;
     }
 
     void release(bool latchedToo) {
@@ -684,6 +763,7 @@ public:
 
 private:
     std::vector<std::unique_ptr<Part>> parts_;
+    std::vector<std::unique_ptr<ButtonPart>> hidden_;  // the foot switch contacts (A135)
     std::vector<ButtonPart*> buttons_;
     std::vector<LedPart*> leds_;
     std::vector<KeyPart*> keys_;  // the table's order: whites, then blacks
@@ -698,8 +778,9 @@ private:
     juce::Component* display_ = nullptr;
 };
 
-// The settings page in its own window, as tall as the page within the screen; the rest scrolls.
-class SettingsWindow : public juce::DocumentWindow, private juce::ComponentListener {
+// The settings page in its own window, as tall as the page within the screen; the rest scrolls, following the
+// keyboard focus. DECISION A137: Escape closes it; it opens on the page's first control.
+class SettingsWindow : public juce::DocumentWindow, private juce::ComponentListener, private juce::FocusChangeListener {
 public:
     explicit SettingsWindow(std::unique_ptr<SettingsPage> page)
         : DocumentWindow("TS Reborn Settings", kPanel, closeButton) {
@@ -709,14 +790,37 @@ public:
         view_.setScrollBarsShown(true, false);
         setContentNonOwned(&view_, true);  // the window follows the view's size
         fit();
+        juce::Desktop::getInstance().addFocusChangeListener(this);
     }
     ~SettingsWindow() override {
+        juce::Desktop::getInstance().removeFocusChangeListener(this);
         view_.getViewedComponent()->removeComponentListener(this);
         clearContentComponent();
     }
     void closeButtonPressed() override { setVisible(false); }
+    bool keyPressed(const juce::KeyPress& k) override {
+        if (!k.isKeyCode(juce::KeyPress::escapeKey)) return false;
+        closeButtonPressed();
+        return true;
+    }
+    void open() {
+        setVisible(true);
+        toFront(true);
+        static_cast<SettingsPage*>(view_.getViewedComponent())->focusFirst();
+    }
 
 private:
+    // Tab off the visible part scrolls the page so the focused control shows.
+    void globalFocusChanged(juce::Component* c) override {
+        auto* page = view_.getViewedComponent();
+        if (c == nullptr || page == nullptr || !page->isParentOf(c)) return;
+        const auto r = page->getLocalArea(c, c->getLocalBounds());
+        const auto shown = view_.getViewArea();
+        if (r.getY() < shown.getY())
+            view_.setViewPosition(0, r.getY() - 40);
+        else if (r.getBottom() > shown.getBottom())
+            view_.setViewPosition(0, r.getBottom() - shown.getHeight() + 40);
+    }
     void componentMovedOrResized(juce::Component&, bool, bool wasResized) override {
         if (wasResized) fit();
     }
@@ -750,10 +854,160 @@ PanelEditor::PanelEditor(TsProcessor& p) : AudioProcessorEditor(p), proc_(p), en
     setResizeLimits(1030, 368, 2 * ens::app::kDesignW, 2 * ens::app::kDesignH);
     getConstrainer()->setFixedAspectRatio(static_cast<double>(ens::app::kDesignW) / ens::app::kDesignH);
     setSize(1546, 552);
+    setWantsKeyboardFocus(true);  // the key map's keys when no part has the focus (A135)
+    held_.reserve(KeyMap::entries().size());
+    settingsChanged();
     startTimerHz(30);
 }
 
 PanelEditor::~PanelEditor() { board(*board_).release(true); }
+
+void PanelEditor::displayRows(char (&rows)[2][40], uint64_t (&underline)[2]) const {
+    const auto err = romError();
+    for (int r = 0; r < 2; ++r) {
+        std::memset(rows[r], ' ', 40);
+        underline[r] = err.isNotEmpty() ? 0 : snap_.panel.underline[r];  // A138: the OS's selection
+        if (err.isNotEmpty()) {
+            const auto line = juce::StringArray::fromLines(err)[r];
+            for (int c = 0; c < 40 && c < line.length(); ++c) rows[r][c] = static_cast<char>(line[c] & 0x7F);
+        } else {
+            std::memcpy(rows[r], snap_.panel.text[r], 40);
+        }
+    }
+}
+
+void PanelEditor::settingsChanged() {
+    prefs_.reload();
+    prefsStamp_ = AppSettings::file().getLastModificationTime();
+    // What the old map held goes up: its keys may mean something else now.
+    for (const auto& h : held_) {
+        const auto& target = KeyMap::entries()[static_cast<size_t>(h.entry)].target;
+        if (target.kind != KeyTarget::Kind::Command)
+            if (auto* b = board(*board_).button(target)) b->hold(false);
+    }
+    held_.clear();
+    keys_ = KeyMap::load(prefs_.keyMap());
+    mode_ = prefs_.speechMode();
+}
+
+// DECISION A135: a mapped key presses its button on the key's first press (the repeats a held key makes are
+// ignored) and releases it when the key goes up, whatever else was pressed meanwhile, so the TS's two-button
+// chords play. A command runs once per press. DECISION A136: in key help nothing is pressed or run: the key's
+// entry is said instead (or that it is not set); Tab and Shift+Tab still move the focus, Escape leaves key help.
+bool PanelEditor::panelKey(const juce::KeyPress& k, const juce::String& focused) {
+    const int entry = keys_.find(k);
+    const KeyTarget none{KeyTarget::Kind::Button, -1};
+    const auto& hit = entry >= 0 ? KeyMap::entries()[static_cast<size_t>(entry)].target : none;
+    const bool helpKey = hit.kind == KeyTarget::Kind::Command && hit.id == static_cast<int>(KeyCommand::KeyHelp);
+    if (keyHelp_ && !helpKey) {
+        if (k.getKeyCode() == juce::KeyPress::tabKey) return false;
+        if (k.getKeyCode() == juce::KeyPress::escapeKey) {
+            runCommand(KeyCommand::KeyHelp);
+            return true;
+        }
+        const auto key = KeyMap::describe(k);
+        if (entry >= 0)
+            speech_.say(key + ": " + KeyMap::entries()[static_cast<size_t>(entry)].name);
+        else if (k == juce::KeyPress::spaceKey && focused.isNotEmpty())
+            speech_.say(key + ": presses " + focused);
+        else
+            speech_.say(key + ": not set");
+        return true;
+    }
+    if (entry < 0) return false;
+    for (const auto& h : held_)
+        if (h.entry == entry) return true;  // a repeat
+    const auto& target = KeyMap::entries()[static_cast<size_t>(entry)].target;
+    held_.push_back({entry, k.getKeyCode()});
+    if (target.kind == KeyTarget::Kind::Command) {
+        runCommand(static_cast<KeyCommand>(target.id));
+    } else if (auto* b = board(*board_).button(target)) {
+        b->hold(true);
+    }
+    return true;
+}
+
+bool PanelEditor::keyStateChanged(bool) {
+    releaseHeldKeys();
+    return false;
+}
+
+void PanelEditor::releaseHeldKeys() {
+    const auto down = [this](int code) {
+        return isKeyDown_ ? isKeyDown_(code) : juce::KeyPress::isKeyCurrentlyDown(code);
+    };
+    for (size_t i = 0; i < held_.size();) {
+        if (down(held_[i].keyCode)) {
+            ++i;
+            continue;
+        }
+        const auto& target = KeyMap::entries()[static_cast<size_t>(held_[i].entry)].target;
+        if (target.kind != KeyTarget::Kind::Command)
+            if (auto* b = board(*board_).button(target)) b->hold(false);
+        held_.erase(held_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
+void PanelEditor::runCommand(KeyCommand c) {
+    char rows[2][40];
+    uint64_t under[2];
+    displayRows(rows, under);
+    switch (c) {
+        case KeyCommand::ReadDisplay:
+            speech_.say(ens::app::displayText(rows[0], rows[1], 40, under[0], under[1]));
+            break;
+        case KeyCommand::ReadTopRow:
+        case KeyCommand::ReadBottomRow: {
+            const int r = c == KeyCommand::ReadTopRow ? 0 : 1;
+            const auto row = ens::app::speakableRow(rows[r], 40, under[r]);
+            speech_.say(row.empty() ? juce::String("Blank") : juce::String(row));
+            break;
+        }
+        case KeyCommand::ReadLeds: speech_.say(ens::app::ledsText(snap_.panel.leds, snap_.seqLed)); break;
+        case KeyCommand::SpeechOnOff: {
+            // DECISION A133: the key turns the display's own speech off, and back on as Automatic.
+            mode_ = mode_ == SpeechMode::Never ? SpeechMode::Automatic : SpeechMode::Never;
+            prefs_.setSpeechMode(mode_);
+            prefsStamp_ = AppSettings::file().getLastModificationTime();
+            speech_.say(mode_ == SpeechMode::Never ? "Display speech off" : "Display speech on");
+            break;
+        }
+        case KeyCommand::OpenSettings: openSettings(); break;
+        case KeyCommand::KeyHelp: {
+            keyHelp_ = !keyHelp_;
+            juce::String leave = "Escape";
+            for (size_t i = 0; i < KeyMap::entries().size(); ++i) {
+                const auto& t = KeyMap::entries()[i].target;
+                if (t.kind == KeyTarget::Kind::Command && t.id == static_cast<int>(KeyCommand::KeyHelp) &&
+                    keys_.key(static_cast<int>(i)).isValid())
+                    leave = KeyMap::describe(keys_.key(static_cast<int>(i))) + " or Escape";
+            }
+            speech_.say(keyHelp_ ? "Key help on. Each key says what it does. " + leave + " leaves."
+                                 : juce::String("Key help off"));
+            break;
+        }
+    }
+}
+
+bool PanelEditor::inFront() const {
+    if (speakOffscreen_) return true;
+    const auto* peer = getPeer();
+    return isShowing() && peer != nullptr && peer->isFocused();
+}
+
+// DECISION A133: the display's own changes are said only by an editor in front (on the screen, its window holding
+// the keyboard focus), so of several plugin instances only the one being used speaks, and only in a mode that
+// allows it. Until Prism has looked for a screen reader nothing is followed, so the first display is still said.
+void PanelEditor::speakChanges() {
+    if (!speech_.ready()) return;
+    char rows[2][40];
+    uint64_t under[2];
+    displayRows(rows, under);
+    const bool speak = inFront() && speech_.speaksChanges(mode_);
+    const auto said =
+        talk_.update(rows[0], rows[1], 40, under[0], under[1], juce::Time::getMillisecondCounter(), speak);
+    if (!said.empty()) speech_.say(said);
+}
 
 void PanelEditor::resized() {
     const float s = std::min(getWidth() / static_cast<float>(ens::app::kDesignW),
@@ -773,6 +1027,7 @@ bool PanelEditor::sameEngine() {
     if (e == engine_) return true;
     engine_ = e;
     board(*board_).reset();
+    talk_.reset();  // A133: the new machine's display is said whole
     return false;
 }
 
@@ -806,12 +1061,14 @@ void PanelEditor::toggleHexCodes() {
 void PanelEditor::openSettings() {
     if (settings_ == nullptr) {
         auto page = std::make_unique<SettingsPage>(proc_);
-        page->onChange = [this] { board_->repaint(); };
+        page->onChange = [this] {
+            board_->repaint();
+            settingsChanged();  // the keys or the speech mode (A133, A135)
+        };
         settings_ = std::make_unique<SettingsWindow>(std::move(page));
         settings_->centreAroundComponent(this, settings_->getWidth(), settings_->getHeight());
     }
-    settings_->setVisible(true);
-    settings_->toFront(true);
+    static_cast<SettingsWindow&>(*settings_).open();
 }
 
 void PanelEditor::timerCallback() {
@@ -833,9 +1090,27 @@ void PanelEditor::timerCallback() {
 
     // DECISION A114: buttons held when the app loses the foreground are released (Alt-Tab while held).
     const bool fg = juce::Process::isForegroundProcess();
-    if (foreground_ && !fg) b.release(false);
+    if (foreground_ && !fg) {
+        b.release(false);
+        held_.clear();  // A135: their keys are forgotten too
+        keyHelp_ = false;
+    }
     foreground_ = fg;
+    releaseHeldKeys();  // a key let go while a part kept the key-up event to itself
 
-    // Once a second too, for romError (the engine made or the audio device opened).
-    if (++ticks_ % 30 == 0 || changed) b.repaintPanel();
+    // A135: the keys need the focus inside the editor; take it once, when it first shows, if nothing has it.
+    if (!focusTaken_ && isShowing() && getCurrentlyFocusedComponent() == nullptr) {
+        focusTaken_ = true;
+        grabKeyboardFocus();
+    }
+    speakChanges();
+
+    // Once a second too, for romError (the engine made or the audio device opened), and for the settings file:
+    // another instance's settings page may have changed the keys or the speech mode.
+    if (++ticks_ % 30 == 0) {
+        if (AppSettings::file().getLastModificationTime() != prefsStamp_) settingsChanged();
+        b.repaintPanel();
+    } else if (changed) {
+        b.repaintPanel();
+    }
 }

@@ -13,7 +13,18 @@ namespace {
 // blocks it behind the modal dialog, Linux does not (juce_XWindowSystem_linux.cpp hands it to the window).
 class TsWindow final : public juce::StandaloneFilterWindow {
 public:
-    using StandaloneFilterWindow::StandaloneFilterWindow;
+    TsWindow(const juce::String& title, juce::Colour background, std::unique_ptr<juce::StandalonePluginHolder> holder)
+        : StandaloneFilterWindow(title, background, std::move(holder)) {
+        // DECISION A137: the system's own title bar, which screen readers know, and no JUCE Options button: its menu
+        // and audio dialog are not usable with a screen reader, and the settings page has the audio and MIDI
+        // settings (its state items do nothing for the Standalone, A121).
+        setUsingNativeTitleBar(true);
+        for (auto* c : getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*>(c); b != nullptr && b->getButtonText() == "Options") {
+                b->setVisible(false);
+                b->setWantsKeyboardFocus(false);
+            }
+    }
 
     void closeButtonPressed() override {
         if (juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0) return;

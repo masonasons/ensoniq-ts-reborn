@@ -1,4 +1,4 @@
-# TS Reborn, the JUCE app (Plan 4): Standalone and VST3 around ens::app::Engine.
+# TS Reborn, the JUCE app (Plan 4): Standalone and VST3 (and AU on the Mac, Plan 8) around ens::app::Engine.
 # JUCE is fetched into the build directory (<build>/_deps), never into the source tree; configure with
 # -DFETCHCONTENT_SOURCE_DIR_JUCE=<a JUCE 8.0.16-security checkout> to build without a download.
 enable_language(C)  # JUCE compiles C sources; the default builds stay C++ only
@@ -9,6 +9,30 @@ FetchContent_Declare(juce
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(juce)
 
+# DECISION A132: Prism (MPL-2.0, unmodified) speaks the display through the running screen reader, else a system
+# voice. Built static and linked whole into the Standalone and each plugin, so a plugin is still one file
+# (Windows: the screen readers' own DLLs are delay-loaded, as Prism's build sets up). Its own code is C++23
+# behind a C API; ours stays C++17. -DENS_PRISM=OFF builds without speech (Speech.cpp's no-op).
+option(ENS_PRISM "Speak the display through Prism (A132)" ON)
+if(ENS_PRISM)
+  set(BUILD_SHARED_LIBS OFF)  # a normal variable: Prism's cache default (ON) does not override it (CMP0126)
+  set(PRISM_ENABLE_POWER_MANAGEMENT OFF CACHE BOOL "" FORCE)
+  # Never "speak" by overwriting the user's clipboard, which Prism picks when nothing else can speak.
+  set(PRISM_ENABLE_CLIPBOARD_BACKEND OFF CACHE STRING "" FORCE)
+  FetchContent_Declare(prism
+    GIT_REPOSITORY https://github.com/ethindp/prism
+    GIT_TAG v0.18.4
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES "")  # its one submodule is the Godot binding, not used
+  FetchContent_MakeAvailable(prism)
+endif()
+
+# DECISION A134: AU on the Mac only (Logic, GarageBand); Standalone and VST3 everywhere.
+set(TSR_FORMATS Standalone VST3)
+if(APPLE)
+  list(APPEND TSR_FORMATS AU)
+endif()
+
 juce_add_plugin(TSReborn
   PRODUCT_NAME "TS Reborn"
   VERSION 1.0.0
@@ -16,7 +40,7 @@ juce_add_plugin(TSReborn
   COMPANY_NAME "TS Reborn"
   PLUGIN_MANUFACTURER_CODE Tsre
   PLUGIN_CODE Tsrb
-  FORMATS Standalone VST3
+  FORMATS ${TSR_FORMATS}
   IS_SYNTH TRUE
   NEEDS_MIDI_INPUT TRUE
   NEEDS_MIDI_OUTPUT FALSE)
@@ -26,14 +50,22 @@ juce_add_binary_data(TSReborn_Art HEADER_NAME TsArt.h NAMESPACE TsArt
   SOURCES resources/ts10_logo.svg resources/ensoniq_logo.svg)
 
 set(TSR_SOURCES source/Processor.cpp source/PanelEditor.cpp source/AppSettings.cpp source/RomFolder.cpp
-  source/MemoryFile.cpp source/SettingsPage.cpp source/DiskDrive.cpp source/CdDrive.cpp)
+  source/MemoryFile.cpp source/SettingsPage.cpp source/DiskDrive.cpp source/CdDrive.cpp source/KeyMap.cpp source/AudioMidiSettings.cpp
+  source/Speech.cpp)
+
+# Speech.cpp talks to Prism; the rest of the app sees only Speech.h.
+set(TSR_SPEECH_DEFS TSR_PRISM=$<BOOL:${ENS_PRISM}>)
+set(TSR_SPEECH_LIBS "")
+if(ENS_PRISM)
+  set(TSR_SPEECH_LIBS prism::prism)
+endif()
 
 # StandaloneApp.cpp is the Standalone's application (A120): the wrapper takes it instead of JUCE's own.
 target_sources(TSReborn PRIVATE ${TSR_SOURCES} source/StandaloneApp.cpp)
 target_compile_definitions(TSReborn PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
-  JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1)
+  JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1 ${TSR_SPEECH_DEFS})
 target_link_libraries(TSReborn
-  PRIVATE ens_app TSReborn_Art juce::juce_audio_utils
+  PRIVATE ens_app TSReborn_Art juce::juce_audio_utils ${TSR_SPEECH_LIBS}
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 # The checks that need JUCE but no window of their own: the ROM folder, the memory file, the
@@ -43,11 +75,11 @@ target_link_libraries(TSReborn
 juce_add_console_app(TSReborn_AppTests PRODUCT_NAME "TSReborn_AppTests" VERSION 1.0.0)
 target_sources(TSReborn_AppTests PRIVATE tests/app_tests.cpp ${TSR_SOURCES})
 target_compile_definitions(TSReborn_AppTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
-  JucePlugin_Name="TS Reborn" JucePlugin_Build_Standalone=0
+  JucePlugin_Name="TS Reborn" JucePlugin_Build_Standalone=0 ${TSR_SPEECH_DEFS}
   TSR_ROM_DIR="${ENS_ROM_DIR}" TSR_DISK_DIR="${ENS_DISK_DIR}"
   TSR_VST3_PATH="$<GENEX_EVAL:$<TARGET_PROPERTY:TSReborn_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>")
 add_dependencies(TSReborn_AppTests TSReborn_VST3)
 target_link_libraries(TSReborn_AppTests
-  PRIVATE ens_app TSReborn_Art juce::juce_audio_utils
+  PRIVATE ens_app TSReborn_Art juce::juce_audio_utils ${TSR_SPEECH_LIBS}
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 add_test(NAME app_tests COMMAND TSReborn_AppTests)

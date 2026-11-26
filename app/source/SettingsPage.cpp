@@ -2,18 +2,14 @@
 
 #include "Processor.h"
 
-#if JucePlugin_Build_Standalone
-#include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
-#endif
-
 namespace {
 
 // The artboard's colours.
 const juce::Colour kPanel{0xff1f2023}, kField{0xff0d0d0e}, kFieldEdge{0xff3a3c41}, kText{0xffe6e7ea},
     kBody{0xffc9cbcf}, kDim{0xffa7aab0}, kStrip{0xff5fb3a1}, kButton{0xff3b3d42}, kButtonEdge{0xff55585e},
-    kList{0xff18191b}, kListEdge{0xff2a2b2e}, kGood{0xff7fd3a0}, kBad{0xffff8a7f}, kBadEdge{0xff7a3631};
+    kList{0xff18191b}, kListEdge{0xff2a2b2e}, kBad{0xffff8a7f}, kBadEdge{0xff7a3631};
 
-constexpr int kWidth = 760, kPadX = 32, kPadY = 28, kGap = 22, kHead = 17, kRow = 32;
+constexpr int kWidth = 760, kPadX = 32, kPadY = 28, kGap = 22, kRow = 32, kLabelW = 130, kInner = 8;
 
 juce::String dots(const char* s) { return juce::String(s) + juce::String::charToString(0x2026); }
 
@@ -31,12 +27,11 @@ juce::FontOptions mono(float size) {
     return juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), size, juce::Font::plain);
 }
 
-void styleField(juce::Label& l) {
-    l.setFont(mono(13.0f));
-    l.setColour(juce::Label::backgroundColourId, kField);
-    l.setColour(juce::Label::outlineColourId, kFieldEdge);
-    l.setColour(juce::Label::textColourId, kText);
-    l.setMinimumHorizontalScale(1.0f);
+void styleText(tsr::ReviewText& t) {
+    t.setFont(juce::Font(font(13.0f)));
+    t.setColour(juce::TextEditor::backgroundColourId, kField);
+    t.setColour(juce::TextEditor::outlineColourId, kFieldEdge);
+    t.setColour(juce::TextEditor::textColourId, kText);
 }
 
 void styleButton(juce::TextButton& b, juce::Colour fill, juce::Colour text, juce::Colour edge) {
@@ -45,10 +40,27 @@ void styleButton(juce::TextButton& b, juce::Colour fill, juce::Colour text, juce
     b.setColour(juce::ComboBox::outlineColourId, edge);  // LookAndFeel_V4 outlines buttons with it
 }
 
-void heading(juce::Graphics& g, const char* text, juce::Rectangle<int> r) {
-    g.setColour(kStrip);
-    g.setFont(font(13.0f, true).withKerningFactor(0.08f));
-    g.drawText(text, r, juce::Justification::centredLeft);
+void label(juce::Label& l, const juce::String& text) {
+    tsr::hiddenLabel(l, text);
+    l.setFont(font(14.0f));
+    l.setColour(juce::Label::textColourId, kBody);
+}
+
+// A confirmation in the system's own dialog, which every screen reader reads (A137). `act` runs when the first
+// button is chosen (NativeMessageBox gives the buttons' indexes from 0).
+void confirm(juce::Component* owner, const juce::String& title, const juce::String& message, const juce::String& yes,
+             std::function<void()> act) {
+    const auto options = juce::MessageBoxOptions()
+                             .withIconType(juce::MessageBoxIconType::QuestionIcon)
+                             .withTitle(title)
+                             .withMessage(message)
+                             .withButton(yes)
+                             .withButton("Cancel")
+                             .withAssociatedComponent(owner);
+    juce::Component::SafePointer<juce::Component> safe(owner);
+    juce::NativeMessageBox::showAsync(options, [safe, act = std::move(act)](int result) {
+        if (safe != nullptr && result == 0) act();
+    });
 }
 
 }  // namespace
@@ -57,40 +69,122 @@ SettingsPage::SettingsPage(TsProcessor& p)
     : proc_(p),
       lnf_(juce::LookAndFeel_V4::ColourScheme(kPanel, kField, kList, kFieldEdge, kText, kButton, kField, kStrip,
                                               kText)),
+      romsSection_("ROMs", kStrip),
+      audioSection_("Audio and MIDI", kStrip),
+      memSection_("Memory", kStrip),
+      speechSection_("Speech", kStrip),
+      keysSection_("Keys", kStrip),
       chooseRoms_(dots("Choose folder")),
       changeMem_(dots("Change")),
       erase_(dots("Erase memory")),
       copy_(dots("Copy to shared memory")) {
     setLookAndFeel(&lnf_);
-    styleField(romField_);
-    styleField(memField_);
-    styleButton(chooseRoms_, kButton, kText, kButtonEdge);
-    styleButton(changeMem_, kButton, kText, kButtonEdge);
-    styleButton(erase_, juce::Colours::transparentBlack, kBad, kBadEdge);
-    romField_.setTitle("ROM folder");
-    memField_.setTitle("Memory file");
-    for (auto* c : std::initializer_list<juce::Component*>{&romField_, &chooseRoms_, &memField_, &changeMem_, &erase_})
-        addAndMakeVisible(c);
+    setTitle("TS Reborn settings");
+    setFocusContainerType(FocusContainerType::focusContainer);
+    int section = 1;
+    for (auto* s : {&romsSection_, &audioSection_, &memSection_, &speechSection_, &keysSection_}) {
+        addAndMakeVisible(s);
+        s->setExplicitFocusOrder(section++);
+    }
+
+    // ROMs.
+    label(romFolderLabel_, "ROM folder");
+    label(romFilesLabel_, "ROM files");
+    tsr::titled(romFolder_, "ROM folder", "The folder the six ROM files are read from.", 1);
+    tsr::titled(chooseRoms_, "Choose ROM folder", "Choose the folder with the six ROM files. A good folder restarts "
+                                                  "the machine and keeps its memory.", 2);
+    tsr::titled(romFiles_, "ROM files", "Each of the six files: found, missing or the wrong size.", 3);
+    for (auto* c : std::initializer_list<juce::Component*>{&romFolderLabel_, &romFilesLabel_, &romFolder_, &chooseRoms_,
+                                                           &romFiles_})
+        romsSection_.addAndMakeVisible(c);
     chooseRoms_.onClick = [this] { chooseRomFolder(); };
+
+    // Audio and MIDI: the Standalone wrapper's devices. In a plugin the host owns them and the section is not shown.
+    audio_ = AudioMidiSettings::createForStandalone(
+        [this] {
+            const auto rate = proc_.getSampleRate();
+            return "The TS-10 runs at " + hz(ens::app::kFrameHz) + " Hz and is resampled to " +
+                   (rate > 0 ? hz(rate) + " Hz." : juce::String("the device rate (no device open)."));
+        },
+        1);
+    if (audio_ != nullptr)
+        audioSection_.addAndMakeVisible(*audio_);
+    else
+        audioSection_.setVisible(false);
+
+    // Memory.
+    label(memFileLabel_, "Memory file");
+    label(memStatusLabel_, "Memory status");
+    tsr::titled(memFile_, "Memory file", "The file that holds what the battery keeps.", 1);
+    tsr::titled(changeMem_, "Change memory file", "Choose another memory file; the machine restarts from it.", 2);
+    tsr::titled(erase_, "Erase memory", "Erases the settings, edited sounds and sequences, after asking.", 3);
+    tsr::titled(copy_, "Copy to shared memory", "Writes this instance's memory to the shared memory file.", 4);
+    tsr::titled(memStatus_, "Memory status", "When the memory is saved, and any error.", 5);
+    styleButton(erase_, juce::Colours::transparentBlack, kBad, kBadEdge);
+    for (auto* c : std::initializer_list<juce::Component*>{&memFileLabel_, &memStatusLabel_, &memFile_, &changeMem_,
+                                                           &erase_, &memStatus_})
+        memSection_.addAndMakeVisible(c);
     changeMem_.onClick = [this] { chooseMemoryFile(); };
     erase_.onClick = [this] { confirmErase(); };
     if (proc_.memoryMode() == MemoryMode::Project) {
-        styleButton(copy_, kButton, kText, kButtonEdge);
-        addAndMakeVisible(copy_);
+        memSection_.addAndMakeVisible(copy_);
         copy_.onClick = [this] { confirmCopy(); };
     }
 
-#if JucePlugin_Build_Standalone
-    // The Standalone wrapper's devices: audio out and MIDI inputs, no MIDI out.
-    // In the VST3 the host owns the devices and the section is not shown.
-    if (proc_.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
-        if (auto* holder = juce::StandalonePluginHolder::getInstance()) {
-            devices_ = std::make_unique<juce::AudioDeviceSelectorComponent>(holder->deviceManager, 0, 0, 2, 2, true,
-                                                                            false, true, false);
-            addAndMakeVisible(*devices_);
-            devices_->setSize(kWidth - 2 * kPadX, 600);  // it shrinks itself to what it shows
-        }
-#endif
+    // Speech. DECISION A133: the mode is saved at once; the editors read it again through onChange.
+    label(speechModeLabel_, "Speak display");
+    label(speechStatusLabel_, "Speech status");
+    tsr::titled(speechMode_, "Speak display changes",
+                "When the display speaks by itself. Arrow keys change it. The speech keys work in every mode.", 1);
+    tsr::titled(speechStatus_, "Speech status", "What the app speaks through.", 2);
+    speechMode_.addItem("Automatic: only when a screen reader runs", 1);
+    speechMode_.addItem("Always: a screen reader, else a system voice", 2);
+    speechMode_.addItem("Never: only the speech keys", 3);
+    speechMode_.onChange = [this] {
+        const int id = speechMode_.getSelectedId();
+        prefs_.setSpeechMode(id == 2 ? SpeechMode::Always : id == 3 ? SpeechMode::Never : SpeechMode::Automatic);
+        prefsStamp_ = AppSettings::file().getLastModificationTime();
+        if (onChange) onChange();
+    };
+    for (auto* c : std::initializer_list<juce::Component*>{&speechModeLabel_, &speechStatusLabel_, &speechMode_,
+                                                           &speechStatus_})
+        speechSection_.addAndMakeVisible(c);
+
+    // Keys. DECISION A135: one row per entry; Enter or a double click assigns, Delete clears, letters jump.
+    label(keyStatusLabel_, "Keys status");
+    tsr::titled(keyList_, "Keys",
+                "Each panel button and speech command with its key. Enter assigns a key, Delete clears it, letters "
+                "jump to a name.",
+                1);
+    keyList_.setRowHeight(24);
+    keyList_.setColour(juce::ListBox::backgroundColourId, kList);
+    keyList_.setColour(juce::ListBox::outlineColourId, kListEdge);
+    keyList_.setOutlineThickness(1);
+    assign_.setButtonText(dots("Assign key"));
+    clearKey_.setButtonText("Clear key");
+    resetKeys_.setButtonText(dots("Reset all keys"));
+    tsr::titled(assign_, "Assign key", "Assign a key to the selected entry: press it next. Escape cancels.", 2);
+    tsr::titled(clearKey_, "Clear key", "The selected entry loses its key.", 3);
+    tsr::titled(resetKeys_, "Reset all keys", "Every button loses its key and the speech keys get their defaults "
+                                              "back, after asking.", 4);
+    tsr::titled(keyStatus_, "Keys status", "How to assign a key, and what the last change did.", 5);
+    assign_.onClick = [this] { assignKey(keyList_.getSelectedRow()); };
+    clearKey_.onClick = [this] { deleteKeyPressed(keyList_.getSelectedRow()); };
+    resetKeys_.onClick = [this] { confirmResetKeys(); };
+    for (auto* c : std::initializer_list<juce::Component*>{&keyList_, &assign_, &clearKey_, &resetKeys_,
+                                                           &keyStatusLabel_, &keyStatus_})
+        keysSection_.addAndMakeVisible(c);
+    keysSection_.addChildComponent(catcher_);
+
+    for (auto* t : {&romFolder_, &romFiles_, &memFile_, &memStatus_, &speechStatus_, &keyStatus_}) styleText(*t);
+    for (auto* b : {&chooseRoms_, &changeMem_, &copy_, &assign_, &clearKey_, &resetKeys_})
+        styleButton(*b, kButton, kText, kButtonEdge);
+
+    keys_ = KeyMap::load(prefs_.keyMap());
+    reloadPrefs();
+    keyList_.selectRow(0);
+    keyStatus_.refreshText("Select an entry in the list, press Enter and then its key. Delete clears it.");
+    speechText();
     startTimer(1000);
     refresh();
     setSize(kWidth, layout());
@@ -98,27 +192,71 @@ SettingsPage::SettingsPage(TsProcessor& p)
 
 SettingsPage::~SettingsPage() { setLookAndFeel(nullptr); }
 
+void SettingsPage::focusFirst() {
+    juce::Component::SafePointer<SettingsPage> safe(this);
+    juce::MessageManager::callAsync([safe] {
+        if (safe != nullptr && safe->isShowing()) safe->romFolder_.grabKeyboardFocus();
+    });
+}
+
 void SettingsPage::refresh() {
-    // DECISION A125: the folder in use; the VST3 package's own ROMs are shown as such, though not stored.
+    // DECISION A125: the folder in use; a package's own ROMs are shown as such, though not stored.
     const auto dir = proc_.romFolder();
-    romField_.setText(dir == juce::File()            ? juce::String("No folder chosen")
-                      : proc_.romFolderStored() ? dir.getFullPathName()
-                                                : dir.getFullPathName() + " (inside the VST3 package)",
-                      juce::dontSendNotification);
-    roms_ = checkRomFolder(dir, nullptr);
-    memField_.setText(proc_.settings().memoryFile().getFullPathName(), juce::dontSendNotification);
+    romFolder_.refreshText(dir == juce::File()            ? juce::String("No folder chosen")
+                           : proc_.romFolderStored() ? dir.getFullPathName()
+                                                     : dir.getFullPathName() + " (inside the package)");
+    juce::StringArray lines;
+    int good = 0;
+    const auto roms = checkRomFolder(dir, nullptr);
+    for (const auto& r : roms) {
+        const bool ok = r.state == RomFileStatus::Found;
+        good += ok;
+        lines.add(r.file + ", " + r.what + ": " +
+                  (ok ? "found" : r.state == RomFileStatus::Missing ? "missing" : "wrong size"));
+    }
+    lines.insert(0, good == static_cast<int>(roms.size())
+                        ? juce::String("All six ROM files found.")
+                        : juce::String(static_cast<int>(roms.size()) - good) + " of the six ROM files are not right.");
+    lines.add("Changing the ROM folder or the memory restarts the machine.");
+    romFiles_.refreshText(lines.joinIntoString("\n"));
+
+    memFile_.refreshText(proc_.settings().memoryFile().getFullPathName());
     memNote_ = proc_.memoryError();
+    // DECISION A116: saved on close and every 60 s, once the machine has booted. DECISION A117: not in a plugin.
+    juce::String mem = proc_.memoryMode() == MemoryMode::File
+                           ? "Holds what the battery keeps: settings, edited sounds and sequences. Saved when the app "
+                             "closes and every minute."
+                           : "This instance's memory is saved in the project. New instances start from the shared "
+                             "memory file.";
+    if (memNote_.isNotEmpty()) mem = "Error: " + memNote_ + "\n" + mem;
+    memStatus_.refreshText(mem);
+}
+
+void SettingsPage::speechText() {
+    voice_ = speech_.backendName();
+    speechStatus_.refreshText(voice_.isEmpty() ? juce::String("Nothing to speak with was found.")
+                              : speech_.screenReader() ? "Speaking through " + voice_ + "."
+                                                       : "Speaking through " + voice_ + " (no screen reader).");
 }
 
 void SettingsPage::timerCallback() {
-    if (devices_ != nullptr) repaint(rateLine_);
     if (proc_.memoryError() != memNote_) changed();  // the 60 s save failed (or recovered) while open
+    if (speech_.backendName() != voice_) speechText();
+    if (catching_ < 0 && AppSettings::file().getLastModificationTime() != prefsStamp_) reloadPrefs();
+}
+
+void SettingsPage::reloadPrefs() {
+    prefs_.reload();
+    prefsStamp_ = AppSettings::file().getLastModificationTime();
+    const auto m = prefs_.speechMode();
+    speechMode_.setSelectedId(m == SpeechMode::Always ? 2 : m == SpeechMode::Never ? 3 : 1, juce::dontSendNotification);
+    keys_ = KeyMap::load(prefs_.keyMap());
+    keyList_.updateContent();
+    keyList_.repaint();
 }
 
 void SettingsPage::changed() {
     refresh();
-    setSize(getWidth(), layout());
-    repaint();
     if (onChange) onChange();
 }
 
@@ -129,111 +267,75 @@ int SettingsPage::layout() {
     header_ = {x, y, w, 34};
     y += 34 + kGap;
 
-    romsHead_ = {x, y, w, kHead};
-    y += kHead + 10;
-    romField_.setBounds(x, y, w - 130 - 8, kRow);
-    chooseRoms_.setBounds(x + w - 130, y, 130, kRow);
-    y += kRow + 10;
-    const int rows = static_cast<int>(roms_.size());
-    romList_ = {x, y, w, 20 + rows * 17 + (rows - 1) * 4};
-    y += romList_.getHeight() + kGap;
+    // A row: the hidden label on the left, the control on the right.
+    const auto row = [](juce::Rectangle<int>& r, juce::Label& l, juce::Component& c, int h) {
+        auto line = r.removeFromTop(h);
+        l.setBounds(line.removeFromLeft(kLabelW).withHeight(kRow));
+        c.setBounds(line);
+        r.removeFromTop(kInner);
+    };
+    const auto place = [&](tsr::Section& s, int contentH) {
+        s.setBounds(x, y, w, tsr::Section::kTop + contentH);
+        y += s.getHeight() + kGap;
+        return s.getLocalBounds().withTrimmedTop(tsr::Section::kTop);
+    };
 
-    if (devices_ != nullptr) {
-        devHead_ = {x, y, w, kHead};
-        y += kHead + 10;
-        devices_->setBounds(x, y, w, devices_->getHeight());
-        y += devices_->getHeight();
-        rateLine_ = {x, y, w, 16};
-        y += 16 + kGap;
+    auto r = place(romsSection_, 48 + kInner + kRow + kInner + 150);
+    row(r, romFolderLabel_, romFolder_, 48);
+    chooseRoms_.setBounds(r.removeFromTop(kRow).withTrimmedLeft(kLabelW).withWidth(150));
+    r.removeFromTop(kInner);
+    row(r, romFilesLabel_, romFiles_, 150);
+
+    if (audio_ != nullptr) {
+        r = place(audioSection_, audio_->heightFor(w));
+        audio_->setBounds(r);
     }
 
-    memHead_ = {x, y, w, kHead};
-    y += kHead + 10;
-    memLabel_ = {x, y, 120, kRow};
-    const int fx = x + 132, cw = 100;
-    memField_.setBounds(fx, y, w - 132 - cw - 12, kRow);
-    changeMem_.setBounds(x + w - cw, y, cw, kRow);
-    y += kRow + 8;
-    memNoteArea_ = {fx, y, w - 132, memNote_.isEmpty() ? 16 : 34};
-    y += memNoteArea_.getHeight() + 8;
-    erase_.setBounds(fx, y, 140, kRow);
-    copy_.setBounds(fx + 140 + 12, y, 190, kRow);
-    return y + kRow + kPadY;
+    r = place(memSection_, 48 + kInner + kRow + kInner + 80);
+    row(r, memFileLabel_, memFile_, 48);
+    {
+        auto line = r.removeFromTop(kRow).withTrimmedLeft(kLabelW);
+        changeMem_.setBounds(line.removeFromLeft(110));
+        line.removeFromLeft(10);
+        erase_.setBounds(line.removeFromLeft(140));
+        line.removeFromLeft(10);
+        copy_.setBounds(line.removeFromLeft(190));
+        r.removeFromTop(kInner);
+    }
+    row(r, memStatusLabel_, memStatus_, 80);
+
+    r = place(speechSection_, kRow + kInner + 48);
+    row(r, speechModeLabel_, speechMode_, kRow);
+    row(r, speechStatusLabel_, speechStatus_, 48);
+
+    r = place(keysSection_, 24 * 12 + 2 + kInner + kRow + kInner + kRow + kInner + 64);
+    keyList_.setBounds(r.removeFromTop(24 * 12 + 2));
+    r.removeFromTop(kInner);
+    catcher_.setBounds(r.removeFromTop(kRow));
+    r.removeFromTop(kInner);
+    {
+        auto line = r.removeFromTop(kRow);
+        assign_.setBounds(line.removeFromLeft(130));
+        line.removeFromLeft(12);
+        clearKey_.setBounds(line.removeFromLeft(110));
+        resetKeys_.setBounds(line.removeFromRight(150));
+        r.removeFromTop(kInner);
+    }
+    row(r, keyStatusLabel_, keyStatus_, 64);
+    return y - kGap + kPadY;
 }
 
-void SettingsPage::resized() { layout(); }
-
-void SettingsPage::childBoundsChanged(juce::Component* child) {
-    if (!laying_ && child != nullptr && child == devices_.get()) setSize(getWidth(), layout());
+void SettingsPage::resized() {
+    if (laying_) return;
+    const int h = layout();
+    if (h != getHeight()) setSize(getWidth(), h);  // the MIDI inputs came or went
 }
 
 void SettingsPage::paint(juce::Graphics& g) {
     g.fillAll(kPanel);
-
     g.setColour(kText);
     g.setFont(font(26.0f, true));
     g.drawText("Settings", header_, juce::Justification::centredLeft);
-    g.setColour(kDim);
-    g.setFont(font(12.0f));
-    g.drawText("Changes to ROMs or memory restart the machine", header_, juce::Justification::bottomRight);
-
-    heading(g, "ROMS", romsHead_);
-    g.setColour(kList);
-    g.fillRoundedRectangle(romList_.toFloat(), 4.0f);
-    g.setColour(kListEdge);
-    g.drawRoundedRectangle(romList_.toFloat().reduced(0.5f), 4.0f, 1.0f);
-    auto list = romList_.reduced(12, 10);
-    const int col = (list.getWidth() - 22 - 70) / 2;
-    for (const auto& r : roms_) {
-        auto row = list.removeFromTop(17);
-        list.removeFromTop(4);
-        const bool ok = r.state == RomFileStatus::Found;
-        const auto colour = ok ? kGood : kBad;
-        g.setColour(colour);
-        g.setFont(font(13.0f));
-        g.drawText(juce::String::charToString(ok ? 0x2713 : 0x2715), row.removeFromLeft(22),
-                   juce::Justification::centredLeft);
-        g.drawText(ok ? "found" : r.state == RomFileStatus::Missing ? "missing" : "wrong size", row.removeFromRight(70),
-                   juce::Justification::centredRight);
-        g.setColour(kText);
-        g.setFont(mono(12.0f));
-        g.drawText(r.file, row.removeFromLeft(col), juce::Justification::centredLeft, true);
-        g.setColour(kDim);
-        g.setFont(font(13.0f));
-        g.drawText(r.what, row, juce::Justification::centredLeft, true);
-    }
-
-    if (devices_ != nullptr) {
-        heading(g, "AUDIO AND MIDI", devHead_);
-        const auto* dev = devices_->deviceManager.getCurrentAudioDevice();
-        const int xruns = dev != nullptr ? dev->getXRunCount() : -1;
-        const auto rate = proc_.getSampleRate();
-        g.setColour(kDim);
-        g.setFont(font(12.0f));
-        g.drawText("The TS-10 runs at " + hz(ens::app::kFrameHz) + " Hz and is resampled to " +
-                       (rate > 0 ? hz(rate) + " Hz." : juce::String("the device rate (no device open).")) +
-                       " Underruns since start: " + (xruns >= 0 ? juce::String(xruns) : juce::String("not reported")),
-                   rateLine_, juce::Justification::centredLeft, true);
-    }
-
-    heading(g, "MEMORY", memHead_);
-    g.setColour(kBody);
-    g.setFont(font(14.0f));
-    g.drawText("Memory file", memLabel_, juce::Justification::centredLeft);
-    auto note = memNoteArea_;
-    g.setColour(kDim);
-    g.setFont(font(12.0f));
-    // DECISION A116: saved on close and every 60 s, once the machine has booted. DECISION A117: not in a plugin.
-    g.drawText(proc_.memoryMode() == MemoryMode::File
-                   ? "Holds what the battery keeps: settings, edited sounds and sequences. Saved when the app "
-                     "closes and every minute."
-                   : "This instance's memory is saved in the project. New instances start from the shared memory "
-                     "file.",
-               note.removeFromTop(16), juce::Justification::centredLeft, true);
-    if (memNote_.isNotEmpty()) {
-        g.setColour(kBad);
-        g.drawText(memNote_, note.withTrimmedTop(2), juce::Justification::centredLeft, true);
-    }
 }
 
 void SettingsPage::chooseRomFolder() {
@@ -243,10 +345,13 @@ void SettingsPage::chooseRomFolder() {
                               const auto dir = fc.getResult();
                               if (dir == juce::File()) return;  // cancelled
                               juce::String err;
-                              if (!proc_.setRomFolder(dir, err) && err.isNotEmpty())
-                                  juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                                                                         "ROM folder", err);
+                              const bool ok = proc_.setRomFolder(dir, err);
                               changed();
+                              if (!ok && err.isNotEmpty()) {
+                                  romFiles_.refreshText("Error: " + err + "\n" + romFiles_.getText());
+                                  romFiles_.setCaretPosition(0);
+                              }
+                              romFiles_.grabKeyboardFocus();  // what the folder holds is read next
                           });
 }
 
@@ -257,47 +362,156 @@ void SettingsPage::chooseMemoryFile() {
                               const auto file = fc.getResult();
                               if (file == juce::File()) return;  // cancelled
                               juce::String err;
-                              if (!proc_.setMemoryFile(file, err))
-                                  juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                                                                         "Memory file", err);
+                              const bool ok = proc_.setMemoryFile(file, err);
                               changed();
+                              if (!ok) {
+                                  memStatus_.refreshText("Error: " + err + "\n" + memStatus_.getText());
+                                  memStatus_.setCaretPosition(0);
+                                  memStatus_.grabKeyboardFocus();
+                              }
                           });
 }
 
 void SettingsPage::confirmErase() {
-    const auto options = juce::MessageBoxOptions()
-                             .withIconType(juce::MessageBoxIconType::WarningIcon)
-                             .withTitle("Erase memory")
-                             .withMessage(proc_.memoryMode() == MemoryMode::File
-                                              ? "This erases the settings, edited sounds and sequences the battery "
-                                                "keeps, and restarts the machine cold. The memory file is erased now."
-                                              : "This erases the settings, edited sounds and sequences of this "
-                                                "instance only, and restarts it cold. The shared memory file is not "
-                                                "changed.")
-                             .withButton("Erase")
-                             .withButton("Cancel")
-                             .withAssociatedComponent(this);
-    juce::AlertWindow::showAsync(options, [safe = juce::Component::SafePointer<SettingsPage>(this)](int result) {
-        if (safe == nullptr || result != 1) return;  // 1: Erase
-        safe->proc_.eraseMemory();
-        safe->changed();
-    });
+    confirm(this, "Erase memory",
+            proc_.memoryMode() == MemoryMode::File
+                ? "This erases the settings, edited sounds and sequences the battery keeps, and restarts the machine "
+                  "cold. The memory file is erased now."
+                : "This erases the settings, edited sounds and sequences of this instance only, and restarts it cold. "
+                  "The shared memory file is not changed.",
+            "Erase", [this] {
+                proc_.eraseMemory();
+                changed();
+                memStatus_.grabKeyboardFocus();
+            });
 }
 
 void SettingsPage::confirmCopy() {
-    const auto options = juce::MessageBoxOptions()
-                             .withIconType(juce::MessageBoxIconType::QuestionIcon)
-                             .withTitle("Copy to shared memory")
-                             .withMessage("Write this instance's memory to the shared memory file? New instances "
-                                          "and the Standalone will start from it.")
-                             .withButton("Copy")
-                             .withButton("Cancel")
-                             .withAssociatedComponent(this);
-    juce::AlertWindow::showAsync(options, [safe = juce::Component::SafePointer<SettingsPage>(this)](int result) {
-        if (safe == nullptr || result != 1) return;  // 1: Copy
-        juce::String err;
-        if (!safe->proc_.copyToSharedMemory(err))
-            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Memory file", err);
-        safe->changed();
-    });
+    confirm(this, "Copy to shared memory",
+            "Write this instance's memory to the shared memory file? New instances and the Standalone will start "
+            "from it.",
+            "Copy", [this] {
+                juce::String err;
+                const bool ok = proc_.copyToSharedMemory(err);
+                changed();
+                memStatus_.refreshText((ok ? juce::String("Copied to the shared memory file.") : "Error: " + err) +
+                                       "\n" + memStatus_.getText());
+                memStatus_.setCaretPosition(0);
+                memStatus_.grabKeyboardFocus();
+            });
+}
+
+// --- The keys (A135) ---
+
+int SettingsPage::getNumRows() { return static_cast<int>(KeyMap::entries().size()); }
+
+juce::String SettingsPage::getNameForRow(int row) {
+    if (row < 0 || row >= getNumRows()) return {};
+    return KeyMap::entries()[static_cast<size_t>(row)].name + ", " + KeyMap::describe(keys_.key(row));
+}
+
+void SettingsPage::selectedRowsChanged(int) {
+    if (keyList_.hasKeyboardFocus(true)) keyList_.focusSelectedRow();
+}
+
+void SettingsPage::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) {
+    if (row < 0 || row >= getNumRows()) return;
+    if (selected) g.fillAll(kStrip.withAlpha(0.25f));
+    const auto r = juce::Rectangle<int>(0, 0, width, height).reduced(10, 0);
+    g.setColour(kText);
+    g.setFont(font(13.0f));
+    g.drawText(KeyMap::entries()[static_cast<size_t>(row)].name, r, juce::Justification::centredLeft, true);
+    const auto& k = keys_.key(row);
+    g.setColour(k.isValid() ? kText : kDim);
+    g.setFont(mono(12.0f));
+    g.drawText(row == catching_ ? juce::String("press a key") : KeyMap::describe(k), r,
+               juce::Justification::centredRight, true);
+}
+
+void SettingsPage::deleteKeyPressed(int row) {
+    if (row < 0 || row >= getNumRows()) return;
+    keys_.clear(row);
+    keysChanged(KeyMap::entries()[static_cast<size_t>(row)].name + ": key cleared.");
+}
+
+void SettingsPage::assignKey(int entry) {
+    if (entry < 0 || entry >= getNumRows()) return;
+    catching_ = entry;
+    catcher_.setTitle("Press the key for " + KeyMap::entries()[static_cast<size_t>(entry)].name + ". Escape cancels.");
+    catcher_.setVisible(true);
+    catcher_.grabKeyboardFocus();
+    keyList_.repaintRow(entry);
+}
+
+bool SettingsPage::catchKey(const juce::KeyPress& k) {
+    if (catching_ < 0) return false;
+    const int entry = catching_;
+    const auto& name = KeyMap::entries()[static_cast<size_t>(entry)].name;
+    if (KeyMap::reserved(k) && !k.isKeyCode(juce::KeyPress::escapeKey)) {
+        // Stay in the catcher: Tab and Shift+Tab move the focus, so they cannot be given to anything.
+        keyStatus_.refreshText(KeyMap::describe(k) + " moves the focus and cannot be used. Press another key, or "
+                                                     "Escape.");
+        announce(keyStatus_.getText());
+        return true;
+    }
+    const bool cancel = k.isKeyCode(juce::KeyPress::escapeKey);
+    juce::String note;
+    if (cancel) {
+        note = "Cancelled; " + name + " keeps " + KeyMap::describe(keys_.key(entry)) + ".";
+    } else {
+        const int lost = keys_.assign(entry, k);
+        note = name + ": " + KeyMap::describe(keys_.key(entry)) + ".";
+        if (lost >= 0)
+            note += " It was " + KeyMap::entries()[static_cast<size_t>(lost)].name + "'s key, which now has none.";
+    }
+    catching_ = -1;
+    keyList_.selectRow(entry);
+    keyList_.grabKeyboardFocus();  // before the catcher hides, so its focusLost finds nothing to cancel
+    catcher_.setVisible(false);
+    if (cancel) {
+        keyStatus_.refreshText(note);
+        keyList_.repaintRow(entry);
+        announce(note);
+    } else {
+        keysChanged(note);
+    }
+    return true;
+}
+
+void SettingsPage::KeyCatcher::focusLost(FocusChangeType) {
+    // The focus went elsewhere while a key was awaited: cancelled, as Escape.
+    if (page_.catching_ >= 0) page_.catchKey(juce::KeyPress(juce::KeyPress::escapeKey));
+}
+
+void SettingsPage::KeyCatcher::paint(juce::Graphics& g) {
+    g.setColour(kField);
+    g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
+    g.setColour(kStrip);
+    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 4.0f, 2.0f);
+    g.setColour(kText);
+    g.setFont(font(13.0f));
+    g.drawText(getTitle(), getLocalBounds().reduced(10, 0), juce::Justification::centredLeft, true);
+}
+
+std::unique_ptr<juce::AccessibilityHandler> SettingsPage::KeyCatcher::createAccessibilityHandler() {
+    return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::button);
+}
+
+void SettingsPage::keysChanged(const juce::String& note) {
+    prefs_.setKeyMap(keys_.save());
+    prefsStamp_ = AppSettings::file().getLastModificationTime();
+    keyStatus_.refreshText(note);
+    keyList_.updateContent();
+    keyList_.repaint();
+    announce(note);
+    if (onChange) onChange();
+}
+
+void SettingsPage::confirmResetKeys() {
+    confirm(this, "Reset all keys", "Every button loses its key, and the speech keys get their default keys back.",
+            "Reset", [this] {
+                keys_.reset();
+                keysChanged("All keys reset.");
+                keyList_.grabKeyboardFocus();
+            });
 }

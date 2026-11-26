@@ -54,8 +54,11 @@ bool holdsRoms(const juce::File& dir) {
 }
 }  // namespace
 
-// DECISION A125: the stored folder, "roms" beside the program (stored), the VST3 package's own ROMs (not
+// DECISION A125: the stored folder, "roms" beside the program (stored), the package's own ROMs (not
 // stored: the package can be moved or removed), else the stored folder as it is, so its problem is shown.
+// DECISION A134: a package is a VST3, and on the Mac also the .app and the AU's .component (each has
+// Contents/MacOS/<program>). Last before the stored folder: "roms" beside the package (stored), where a Mac user
+// puts them beside the .app (the program itself is inside it).
 RomFolderChoice findRomFolder(const juce::File& stored, const juce::File& program) {
     if (stored != juce::File() && holdsRoms(stored)) return {stored, false};
     const auto beside = program.getSiblingFile("roms");
@@ -64,6 +67,8 @@ RomFolderChoice findRomFolder(const juce::File& stored, const juce::File& progra
     if (contents.getFileName() == "Contents") {
         const auto packaged = contents.getChildFile("Resources").getChildFile("roms");
         if (holdsRoms(packaged)) return {packaged, false};
+        const auto besidePackage = contents.getParentDirectory().getSiblingFile("roms");
+        if (holdsRoms(besidePackage)) return {besidePackage, true};
     }
     return {stored, false};
 }

@@ -2,9 +2,11 @@
 
 TS Reborn runs the user's TS-10 OS ROM (v3.10) on the emulated machine of Plan 3 (`docs/ts-hardware-interface.md`) and draws the instrument's front panel around it: the 2 x 40 display, the LEDs, every button, the Volume and Data Entry sliders, the two wheels, the two patch buttons and the 61 keys. The firmware drives the display and the LEDs and reads the controls, so every screen is the firmware's own. The app plays from a MIDI keyboard and from the on-screen keys.
 
-It is built in two formats from the same code: a Standalone program (`TS Reborn.exe`) and a VST3 instrument (`TS Reborn.vst3`). Windows x64 (MSVC) and Linux x64 (GCC).
+It is built from the same code as a Standalone program (`TS Reborn.exe`) and a VST3 instrument (`TS Reborn.vst3`), and on the Mac also an Audio Unit (`TS Reborn.component`). Windows x64 (MSVC), Linux x64 (GCC) and macOS on Apple Silicon (Apple Clang, macOS 11 or later).
 
-The design is `docs/design/2026-11-13-ts-emulator-design.md`, the decisions are `A100` to `A126` in `docs/decisions.md` (`# App`), and the verification report is `docs/verification-plan6.md`.
+The display can be spoken through the running screen reader (NVDA, JAWS, VoiceOver, Orca and others) or a system voice, by the Prism library, and every panel button can be given a computer key (Plan 8: "Speech and the computer keyboard" below).
+
+The design is `docs/design/2026-11-13-ts-emulator-design.md` (Plan 8: `docs/design/2026-11-26-ts-access-mac-design.md`), the decisions are `A100` to `A138` in `docs/decisions.md` (`# App`), and the verification report is `docs/verification-plan8.md`.
 
 ## Building
 
@@ -22,10 +24,19 @@ cmake -S . -B build-linux-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DENS_BUILD_AP
 cmake --build build-linux-app --target TSReborn_Standalone TSReborn_VST3 TSReborn_AppTests
 ```
 
+On the Mac (Xcode's command-line tools and CMake; Ninja is optional). The build is Apple Silicon only (A134):
+
+```bash
+cmake -S . -B build-mac-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DENS_BUILD_APP=ON
+cmake --build build-mac-app --target TSReborn_Standalone TSReborn_VST3 TSReborn_AU TSReborn_AppTests
+```
+
+- **Prism** (A132), the speech library, is fetched at the first configure too (v0.18.4, from GitHub) and built as a static library into the app and each plugin. On Windows it needs the Visual Studio component **C++ ATL for latest build tools** (`Microsoft.VisualStudio.Component.VC.ATL`); without it the build stops at `atlbase.h`. On Linux it needs glibc 2.34 or later, GCC 12 or later and the D-Bus and GLib development packages (`libdbus-1-dev`, `libglib2.0-dev`). `-DENS_PRISM=OFF` builds without speech: the speech keys then say nothing, and the rest of Plan 8 (the keys, key help) works.
 - The first configure fetches JUCE 8.0.16-security (git, about 150 MB) into `build-app/_deps`, so git and a network connection are needed once per build folder. To use a JUCE checkout you already have, add `-DFETCHCONTENT_SOURCE_DIR_JUCE=<path to juce-src>`; nothing is fetched then.
 - A build folder configured with a JUCE checkout that has since been deleted stops at configure ("Manually specified source directory is missing"). Configure it again with `-U FETCHCONTENT_SOURCE_DIR_JUCE` after deleting its `_deps/juce-build`, `_deps/juce-subbuild` and `vst3_helpers` folders (build outputs only); CMake then fetches JUCE itself.
 - `ENS_ROM_DIR` (default: the repository's `roms` folder) is used only by the checks in `TSReborn_AppTests`. The app has no compiled-in ROM path.
-- Outputs, Windows: `build-app\app\TSReborn_artefacts\Release\Standalone\TS Reborn.exe` and `...\VST3\TS Reborn.vst3`. Linux: `build-linux-app/app/TSReborn_artefacts/Release/Standalone/TS Reborn` and `.../VST3/TS Reborn.vst3`. The build does not install the VST3. Copy the `TS Reborn.vst3` folder to `C:\Program Files\Common Files\VST3` (Linux: `~/.vst3`).
+- Outputs, Windows: `build-app\app\TSReborn_artefacts\Release\Standalone\TS Reborn.exe` and `...\VST3\TS Reborn.vst3`. Linux: `build-linux-app/app/TSReborn_artefacts/Release/Standalone/TS Reborn` and `.../VST3/TS Reborn.vst3`. Mac: `.../Standalone/TS Reborn.app`, `.../VST3/TS Reborn.vst3` and `.../AU/TS Reborn.component`. The build does not install the plugins. Copy the `TS Reborn.vst3` folder to `C:\Program Files\Common Files\VST3` (Linux: `~/.vst3`; Mac: `~/Library/Audio/Plug-Ins/VST3`, and `TS Reborn.component` to `~/Library/Audio/Plug-Ins/Components`).
+- **A Mac release folder** (`tools/dist.sh` on a Mac) is signed ad hoc only, not with a Developer ID, and not notarized. A copy downloaded from the internet is quarantined, and macOS refuses to open it. Remove the quarantine once: `xattr -dr com.apple.quarantine "TS Reborn.app" "TS Reborn.vst3" "TS Reborn.component"`. Logic and GarageBand list the AU after the next scan; `auval -v aumu Tsrb Tsre` checks it.
 - Checks: `build-app\app\TSReborn_AppTests_artefacts\Release\TSReborn_AppTests.exe` (Linux: `build-linux-app/app/TSReborn_AppTests_artefacts/Release/TSReborn_AppTests`). They run without a window. They cover the ROM folder and the memory file, the engine's two buses, the host parameters, the state and the memory rules, the disk drive (open, save, write protect, through temp files), and the editor painted offscreen, and they load the built VST3 through JUCE's VST3 host. Without the ROMs the firmware parts skip.
 
 **The release folder** (Plan 6, A126). `powershell -ExecutionPolicy Bypass -File tools\dist.ps1` (Linux, in WSL: `tools/dist.sh`) builds the Standalone and the VST3 in Release in `build-dist` (`build-dist-linux`), with the C++ runtime linked in, and writes `dist\TS Reborn-1.0.0` (`dist/TS Reborn-1.0.0-linux`):
@@ -51,7 +62,8 @@ At start the app takes the first of these that holds the six files (A125):
 
 1. The folder stored in the settings (chosen in Settings, or stored by 2).
 2. A folder named `roms` beside the program. It is stored in the settings, so the other format finds it too.
-3. In the VST3 only: the ROMs inside its own package, `TS Reborn.vst3/Contents/Resources/roms` (the release folder puts them there). They are used but not stored, since the package can be moved or removed.
+3. In a package only (the VST3; on the Mac also the `.app` and the AU's `.component`): the ROMs inside it, `Contents/Resources/roms` (the release folder puts them there). They are used but not stored, since the package can be moved or removed.
+4. In a package only: a folder named `roms` beside the package, stored (A134). On the Mac this is the `roms` folder beside `TS Reborn.app`, since the program itself is inside the `.app`.
 
 So a stored folder that has been moved or deleted no longer stops the app when a `roms` folder sits beside it. A folder chosen in Settings still wins.
 
@@ -59,17 +71,17 @@ Otherwise the first start shows a message in place of the display. Click the gea
 
 ## Where the settings and the memory live
 
-The paths are Windows'. On Linux, `%APPDATA%\TS Reborn` is `~/.config/TS Reborn`.
+The paths are Windows'. On Linux, `%APPDATA%\TS Reborn` is `~/.config/TS Reborn`; on the Mac it is `~/Library/Application Support/TS Reborn` (A134).
 
-- **`%APPDATA%\TS Reborn\settings.xml`**: the ROM folder and the memory file. Each change is saved at once. The Standalone and the VST3 share it.
+- **`%APPDATA%\TS Reborn\settings.xml`**: the ROM folder, the memory file, the speech mode and the keys. Each change is saved at once. The Standalone and the plugins share it; each re-reads the file before it writes, so two open instances do not undo each other's changes, and an open panel picks up a change made in another instance within a second.
 - **`%APPDATA%\TS Reborn\ts-memory.bin`** (the default; **Change...** on the settings page picks another file): the battery memory, 512 KB (the OS RAM and the sequencer expansion RAM, `Machine::ramImage`, T13), so the firmware's settings, edited sounds and sequences survive a restart. It is loaded at start. A file of the wrong size is reported on the settings page and ignored, the machine starts cold, and the first save (on close or after 60 s, once booted) replaces it with the running memory. It is saved on close and every 60 s, but only once the machine has booted (A116). Each save writes `<file>.tmp` and then replaces the file, so a crash in the middle of a save keeps the old image. **Change...** refuses a file in the ROM folder (`ts10_310l.bin` is 512 KB too) and one that cannot be written. A save that fails is reported on the settings page.
 - **Erase memory...** asks first, then writes 512 KB of zeros to the memory file and restarts the machine from it. If the file cannot be written, nothing is erased and the settings page says so.
-- **The Standalone's own audio-device file** is JUCE's, not ours: `%APPDATA%\TS Reborn\TS Reborn.settings` on Windows (Linux `~/.config/TS Reborn.settings`), with the audio device, buffer size and MIDI inputs. JUCE also writes the wrapper's plugin state there (the sound and the controls); the Standalone ignores it, and the Options menu's "Load a saved state..." too (A121). `TSR_SETTINGS_DIR` does not move it.
+- **The Standalone's own audio-device file** is JUCE's, not ours: `%APPDATA%\TS Reborn\TS Reborn.settings` on Windows (Linux `~/.config/TS Reborn.settings`), with the audio device, buffer size and MIDI inputs. JUCE also writes the wrapper's plugin state there (the sound and the controls); the Standalone ignores it (A121). The wrapper's Options button, whose menu had "Load a saved state...", is hidden (A137). `TSR_SETTINGS_DIR` does not move it.
 - **The VST3 does not write the shared memory file by itself.** A VST3 instance keeps its memory in the host's project (below) and never saves to the file on close or on a timer, so many instances cannot overwrite each other. A new instance starts from the file. **Copy to shared memory...** is the one way a VST3 writes it.
 
 ## Audio and MIDI
 
-- **Standalone.** The settings page has JUCE's device selector: output device, buffer size and MIDI inputs. The wrapper's own Options menu also stays. The Standalone's default layout has the Aux bus off, so Main and Aux play together on one stereo pair.
+- **Standalone.** The settings page's AUDIO AND MIDI group (A137): the audio driver, output device, sample rate and buffer size (the arrow keys change each), **Refresh devices**, **Driver control panel...** (ASIO), a check box for each MIDI input, and a status box with the device in use, its latency, the TS's own rate and any error. The window has the system's title bar; JUCE's Options button and its audio dialog are gone. The Standalone's default layout has the Aux bus off, so Main and Aux play together on one stereo pair.
 - **VST3.** The host owns the devices. MIDI comes from the host's track, every byte as the MIDI IN jack would receive it, sysex and real-time included (A108). The firmware itself takes Poly-Key and channel pressure from MIDI. One host block carries at most 1024 bytes into the machine (A101): a sysex message over about 1 KB arriving in one block is cut, and the excess is counted (`Snapshot::midiDropped`) but not shown.
 - **Outputs (A109).** Two stereo buses: Main and Aux. If the host turns Aux off, Aux is added into Main. When the host bypasses the plugin the machine keeps running and takes MIDI (so a note-off sent while bypassed is not lost), and the output is silent. The Aux outputs carry a track only when its Effects Bus Routing (Track Effects page) is `-AUX-`; the default routing sends everything to Main.
 - **MIDI out** from the firmware is counted and not sent anywhere. The app reads it only to know which sound is selected.
@@ -129,6 +141,34 @@ keeps everything it was loaded with, so saving it again loses nothing (A129). Th
   - Insert and eject need the audio running, as the floppy's. The CD stays in across a ROM-folder change or Erase, starts empty when the app starts, and is not in the VST3's project state.
 - **Size.** The window opens at 1546 x 552 and resizes from 1030 x 368 up, keeping the panel's shape (A112).
 
+## Speech and the computer keyboard
+
+**Speech** (A132, A133). The app speaks through Prism, which uses the screen reader that is running (NVDA, JAWS, VoiceOver, Orca, Narrator, ZDSR and others), and, where the screen reader has a braille display, sends the text there too. When no screen reader runs it uses a system voice (SAPI or OneCore on Windows, AVSpeech on the Mac, Speech Dispatcher on Linux). Settings, SPEECH, **Speak display** chooses when the display speaks by itself:
+
+- **Automatic** (the default): only when a screen reader runs. Someone without one never hears a voice start up.
+- **Always**: through whatever Prism found, a system voice if there is no screen reader.
+- **Never**: only when asked, with the speech keys below.
+
+The line under it says what Prism is speaking through. When the display changes, the app says the rows that changed, cutting off what it was saying. It waits until the display has stood still for 150 ms, because the OS writes it a few characters at a time; a display that keeps changing (a slider being moved) is said every 600 ms. Blank rows, codes drawn blank and repeated spaces are left out, and flashing is ignored. What the OS underlines is its selection, such as the patch a soft button picked: it is said as "selected" ("PSET, BOREALISPAD selected, SITAR-PAD VELO-ORIENT"), and when only the selection moves (another soft button on the same bank), only the new one is said ("SITAR-PAD selected", A138). Only the panel whose window has the keyboard focus speaks, so of several plugin instances only the one in use does. A screen reader can also read the display and each LED's state (lit, off, flashing) itself: they are accessible as text.
+
+**Keys** (A135). Settings, KEYS lists every panel button, the two patch select buttons, the two contacts of Foot Switch 1 (the right one is sustain) and the speech commands, each with its key. Use the arrow keys to pick one, press Enter (or double-click it, or **Assign key...**), then press the key: any key with any modifiers. Escape cancels. Tab and Shift+Tab move the focus, so they cannot be given. A key that another entry had moves, and the page says whose it was. Delete (or **Clear key**) clears the selected entry; **Reset all keys...** clears every button and gives the commands their default keys back. The buttons start with no keys.
+
+On the panel, a key holds its button down for as long as the key is down, so two keys play the TS's two-button chords. The keys work while the panel has the keyboard focus (click it once, or Tab into it). In a plugin, many hosts keep some keys for themselves; those never reach the panel.
+
+| Command | Default key (Mac: Command for Ctrl) |
+|---|---|
+| Read the display | Ctrl+Shift+D |
+| Read the display's top row | Ctrl+Shift+T |
+| Read the display's bottom row | Ctrl+Shift+B |
+| Read the lit LEDs | Ctrl+Shift+L |
+| Speak display changes on or off (off is Never, on is Automatic) | Ctrl+Shift+S |
+| Open the settings | Ctrl+comma |
+| Key help on or off | Ctrl+F1 (Mac: Command+F1) |
+
+**The settings page with a screen reader** (A137). The page opens on its first control; Tab and Shift+Tab move through the groups in order (ROMs, Audio and MIDI in the Standalone, Memory, Speech, Keys), and the window scrolls to follow. Every control has a name and a description. What the page has to say is in read-only text boxes, read with the arrow keys: the ROM files (found, missing or wrong size), the memory status, what speech goes through, the result of the last key change, and the audio status. When something you asked for fails, the focus moves to the box that says why. Erase, Copy to shared memory and Reset all keys ask in the system's own dialog. In the key list, letters jump to a name. Escape closes the window (except while a key is being assigned, where it cancels).
+
+**Key help** (A136). While key help is on, a key does nothing but say what it is set to ("Ctrl + 1: Bank 0", or "J: not set"; Space on a focused button says "presses" and the button's name). Tab and Shift+Tab still move the focus. The key help key or Escape turns it off; so does the app leaving the foreground.
+
 ## Firmware behaviours to know
 
 These are OS v3.10's own behaviour. The app does not work around them, except where stated.
@@ -153,3 +193,4 @@ Environment variables read when the app starts. Neither is needed for normal use
 - **Large sysex.** A sysex message over about 1 KB arriving in one host block is cut (A101). The dropped bytes are counted in the engine but shown nowhere.
 - **The small print the photo has** (jack labels, "Bypass", "Replace w/FX") is not drawn.
 - The person-only checks of Plans 4 and 5 were done by the user on 2026-11-15; what is left for a person is in `docs/verification-plan6.md`.
+- **Plan 8** (`docs/verification-plan8.md`): the Mac build, speech with each screen reader, and the keys inside a host were not run by the checks; they are listed there for a person to run. The labels' font on the Mac is the system's, not Segoe UI, whose sizes A123 was measured with.

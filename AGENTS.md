@@ -8,9 +8,11 @@ project is; this file is how to work on it.
 An emulator of the Ensoniq TS-10 (the TS-12 is out of scope) that runs the instrument's own OS v3.10 from the
 ROMs in `roms/`. Plain C++17 chip cores (68000, ES5506 OTTO from Plan 2, ES5510 ESP, 68681 DUART)
 make up a TS machine (`src/ts`, from Plan 3), a real-time engine drives it, and a JUCE 8 app wraps
-that engine as a Standalone and VST3 named "TS Reborn" (`app/`, from Plan 4) for Windows x64 (MSVC)
-and Linux x64 (GCC). The 68000, ESP and DUART cores were copied from KS-32 Reborn at commit
-`c17c35c`; the design is `docs/design/2026-11-13-ts-emulator-design.md`.
+that engine as a Standalone and VST3 named "TS Reborn" (`app/`, from Plan 4) for Windows x64 (MSVC),
+Linux x64 (GCC) and, from Plan 8, macOS on Apple Silicon (Apple Clang, plus an AU). Plan 8 also speaks the
+display through Prism (a screen reader or a system voice) and maps computer keys to the panel buttons. The
+68000, ESP and DUART cores were copied from KS-32 Reborn at commit `c17c35c`; the design is
+`docs/design/2026-11-13-ts-emulator-design.md`.
 
 ## Rules that are not negotiable
 
@@ -63,13 +65,24 @@ cmake --build build-app --config Release --target TSReborn_Standalone TSReborn_V
 # App on Linux GCC x64; -DFETCHCONTENT_SOURCE_DIR_JUCE=<juce-src> uses a JUCE checkout instead of fetching
 cmake -S . -B build-linux-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DENS_BUILD_APP=ON
 cmake --build build-linux-app --target TSReborn_Standalone TSReborn_VST3 TSReborn_AppTests
+
+# App on macOS, Apple Silicon only (Plan 8, A134): Standalone, VST3 and AU
+cmake -S . -B build-mac-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DENS_BUILD_APP=ON
+cmake --build build-mac-app --target TSReborn_Standalone TSReborn_VST3 TSReborn_AU TSReborn_AppTests
 ```
+
+The app build also fetches Prism v0.18.4 (A132), linked static. On Windows it needs the Visual Studio
+component "C++ ATL for latest build tools" (`Microsoft.VisualStudio.Component.VC.ATL`); on Linux glibc 2.34+,
+GCC 12+ and the D-Bus and GLib development packages. `-DENS_PRISM=OFF` builds the app without speech.
+Only `app/source/Speech.cpp` includes Prism. The checks route all speech to a recorder
+(`Speech::setSinkForTests`): no check may speak through the user's screen reader.
 
 ```powershell
 # Release folder (Plan 6, A126): builds in build-dist and writes "dist\TS Reborn-<version>" with the six ROMs
 powershell -ExecutionPolicy Bypass -File tools\dist.ps1 [-RomFolder <folder>] [-JuceSource <JUCE checkout>]
 
 # Linux (in WSL): builds in build-dist-linux and writes "dist/TS Reborn-<version>-linux"
+# macOS: builds in build-dist-mac and writes "dist/TS Reborn-<version>-macos" (ROMs inside each bundle, ad hoc signed)
 tools/dist.sh [--rom-folder <folder>] [--juce-source <JUCE checkout>]
 ```
 

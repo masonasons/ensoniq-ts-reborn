@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
+# DECISION A134: the Mac build is Apple Silicon only, macOS 11 or later (Prism's minimum, A132). Both must be set
+# before project().
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+  set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "Mac: Apple Silicon only (A134)")
+  set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0 CACHE STRING "Mac: macOS 11 or later (A134)")
+endif()
 project(ens_ts CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -15,7 +21,7 @@ set(ENS_M68K_TESTS_DIR "${CMAKE_SOURCE_DIR}/testdata/680x0/68000/m68t" CACHE PAT
   "Converted Tom Harte 68000 tests (.m68t, see docs/m68k.md); m68k_suite skips when absent")
 set(ENS_ROM_DIR "${CMAKE_SOURCE_DIR}/roms" CACHE PATH "TS ROM directory (roms/, see roms/README.txt)")
 set(ENS_DISK_DIR "" CACHE PATH "Folder of user disk images; image_user_files skips when empty")
-option(ENS_BUILD_APP "Build the JUCE app (MSVC x64 or Linux x64)" OFF)
+option(ENS_BUILD_APP "Build the JUCE app (MSVC x64, Linux x64 or macOS arm64)" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})  # build/ens_tests
 if(ENS_BUILD_APP)
@@ -52,7 +58,7 @@ target_link_libraries(ens_ts PUBLIC ens_otto ens_esp ens_m68k ens_duart)
 
 # The JUCE-free engine between the machine and a host's audio callback (Plan 4): plain C++17, no file I/O.
 add_library(ens_app STATIC src/app/engine.cpp src/app/resampler.cpp src/app/panel_layout.cpp
-  src/app/media_record.cpp)
+  src/app/media_record.cpp src/app/display_speech.cpp)
 target_link_libraries(ens_app PUBLIC ens_ts)
 
 # Tom Harte's per-instruction tests (.m68t reader and runner); the data itself is not in the repo.
@@ -85,10 +91,14 @@ target_link_libraries(tsemu PRIVATE ens_ts ens_tools_common)
 target_include_directories(tsemu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_compile_definitions(tsemu PRIVATE _CRT_SECURE_NO_WARNINGS)
 
-# The JUCE app (Plan 4): TS Reborn, Standalone and VST3. MSVC x64 on Windows, GCC x64 on Linux.
+# The JUCE app (Plan 4): TS Reborn, Standalone and VST3 (and AU on the Mac, A134). MSVC x64 on Windows, GCC x64
+# on Linux, Apple Clang arm64 on macOS.
 if(ENS_BUILD_APP)
-  if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (MSVC OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
-    message(FATAL_ERROR "ENS_BUILD_APP needs MSVC x64 or Linux x64")
+  if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (MSVC OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
+    message(FATAL_ERROR "ENS_BUILD_APP needs MSVC x64, Linux x64 or macOS arm64")
+  endif()
+  if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+    message(FATAL_ERROR "The Mac app is Apple Silicon only (A134): CMAKE_OSX_ARCHITECTURES=arm64")
   endif()
   add_subdirectory(app)
 endif()
