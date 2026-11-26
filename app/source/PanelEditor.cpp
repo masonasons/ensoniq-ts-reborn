@@ -895,7 +895,16 @@ void PanelEditor::settingsChanged() {
 // chords play. A command runs once per press. DECISION A136: in key help nothing is pressed or run: the key's
 // entry is said instead (or that it is not set); Tab and Shift+Tab still move the focus, Escape leaves key help.
 bool PanelEditor::panelKey(const juce::KeyPress& k, const juce::String& focused) {
-    const int entry = keys_.find(k);
+    int entry = keys_.find(k);
+    if (entry < 0 && !held_.empty()) {
+        // DECISION A135: a held key's own modifiers do not count against the next key, so with BankSet on Shift+B
+        // held, Bank 2's plain 2 still plays the chord (the 2 arrives as Shift+2).
+        int heldMods = 0;
+        for (const auto& h : held_) heldMods |= keys_.key(h.entry).getModifiers().getRawFlags();
+        heldMods &= juce::ModifierKeys::allKeyboardModifiers;
+        if (heldMods != 0)
+            entry = keys_.find(juce::KeyPress(k.getKeyCode(), k.getModifiers().withoutFlags(heldMods), 0));
+    }
     const KeyTarget none{KeyTarget::Kind::Button, -1};
     const auto& hit = entry >= 0 ? KeyMap::entries()[static_cast<size_t>(entry)].target : none;
     const bool helpKey = hit.kind == KeyTarget::Kind::Command && hit.id == static_cast<int>(KeyCommand::KeyHelp);

@@ -22,6 +22,9 @@ A125's search gained a step (A134).
   - `panel_keys`: keys on the real ROMs, key help, the speech commands, the display's spoken changes,
     and the settings page's list and key assignment.
   - In `rom_folder_order`: a Mac `.app` case.
+  - `panel_chord`: BankSet held by its key (Shift+Z) while Bank 2's key is pressed, then Bank 9 and Soft 6, ends on
+    "R2-9" with REMEMBER-ME selected, as `tsemu --press 5600:BANKSET+BANK2 --press 6600:BANK9 --press 7600:SOFT6`.
+    With the held-modifier rule switched off it failed (the 2 was not found; the TS landed on U1-9).
   - In `panel_keys` (A137, A138): every control of the settings page and of the audio and MIDI page that takes the
     keyboard focus has a title; the ROM box says "All six ROM files found."; after Presets, Bank 3 and Soft 4 the
     read key says "PSET, BOREALISPAD selected, SITAR-PAD VELO-ORIENT".

@@ -1122,6 +1122,57 @@ void keyMapRules(const juce::File& dir) {
     CHECK(AppSettings().speechMode() == SpeechMode::Never);
 }
 
+// panel_chord (A135): BankSet held by its key while Bank 2's key is pressed, then Bank 9 and Soft 6 (a player's way to
+// BankSet 2, bank 9, the sixth sound), all by mapped keys: the display ends as tsemu's --press 5600:BANKSET+BANK2
+// --press 6600:BANK9 --press 7600:SOFT6 ends, REMEMBER-ME underlined. BankSet is on Shift+Z, so the 2 arrives with
+// Shift still down and must still find Bank 2's plain 2.
+void panelChord(const juce::File& dir) {
+    if (!realRoms(dir)) return;
+    KeyMap m;
+    m.assign(entryOf("BANKSET"), keyOf('Z', juce::ModifierKeys::shiftModifier));
+    m.assign(entryOf("BANK2"), keyOf('2'));
+    m.assign(entryOf("BANK9"), keyOf('9'));
+    m.assign(entryOf("SOFT6"), keyOf('6'));
+    AppSettings().setKeyMap(m.save());
+    TsProcessor p;
+    if (!p.engine()) return;
+    p.prepareToPlay(48000, 480);
+    run(p, kBoot);
+    std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+    auto& pe = static_cast<PanelEditor&>(*ed);
+    std::set<int> down;
+    pe.setKeyDownQueryForTests([&down](int code) { return down.count(code) > 0; });
+    const auto up = [&](int code) {
+        down.erase(code);
+        pe.keyStateChanged(false);
+    };
+    const int shift = juce::ModifierKeys::shiftModifier;
+    down.insert('Z');
+    CHECK(pe.panelKey(keyOf('Z', shift)));
+    run(p, 50);
+    down.insert('2');
+    CHECK(pe.panelKey(keyOf('2', shift)));  // Shift is still down from the held Shift+Z
+    run(p, 100);
+    up('2');
+    run(p, 50);
+    up('Z');
+    run(p, 800);
+    for (const int code : {'9', '6'}) {
+        down.insert(code);
+        CHECK(pe.panelKey(keyOf(code)));
+        run(p, 100);
+        up(code);
+        run(p, 900);
+    }
+    const auto& panel = p.engine()->snapshot().panel;
+    int row = -1;
+    for (int r = 0; r < 2; ++r)
+        if (ens::ts::rowText(panel, r).find("REMEMBER-ME") != std::string::npos) row = r;
+    std::printf("  chord rows: %s / %s\n", ens::ts::rowText(panel, 0).c_str(), ens::ts::rowText(panel, 1).c_str());
+    CHECK(row >= 0 && ens::app::selectionText(panel.text[row], 40, panel.underline[row]) == "REMEMBER-ME selected");
+    ed.reset();
+}
+
 // panel_keys (A133, A135, A136), the editor offscreen on the real ROMs: mapped keys play Presets, Bank 3 and a
 // soft button as the clicks do, a held key's repeats are ignored and its release lets the button go; key help
 // says each key's entry and presses nothing; the speech commands say the display and the LEDs; the display's own
@@ -2177,6 +2228,7 @@ int main() {
     editor(dir.getChildFile("editor"));
     keyMapRules(dir.getChildFile("keymap"));
     panelKeys(dir.getChildFile("keys"));
+    panelChord(dir.getChildFile("chord"));
     diskDrive(dir.getChildFile("disk"));
     cdDrive(dir.getChildFile("cd"));
     cdDriveLoads(dir.getChildFile("cd-loads"));

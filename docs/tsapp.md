@@ -153,7 +153,7 @@ The line under it says what Prism is speaking through. When the display changes,
 
 **Keys** (A135). Settings, KEYS lists every panel button, the two patch select buttons, the two contacts of Foot Switch 1 (the right one is sustain) and the speech commands, each with its key. Use the arrow keys to pick one, press Enter (or double-click it, or **Assign key...**), then press the key: any key with any modifiers. Escape cancels. Tab and Shift+Tab move the focus, so they cannot be given. A key that another entry had moves, and the page says whose it was. Delete (or **Clear key**) clears the selected entry; **Reset all keys...** clears every button and gives the commands their default keys back. The buttons start with no keys.
 
-On the panel, a key holds its button down for as long as the key is down, so two keys play the TS's two-button chords. The keys work while the panel has the keyboard focus (click it once, or Tab into it). In a plugin, many hosts keep some keys for themselves; those never reach the panel.
+On the panel, a key holds its button down for as long as the key is down, so keys play the TS's button chords: hold the BankSet key, press the Bank 2 key, let both go, then Bank 9 and a soft button. A held key's own modifiers do not get in the way: with BankSet on Shift+B, the plain key for Bank 2 still works while Shift is down. The keys work while the panel has the keyboard focus (click it once, or Tab into it). In a plugin, many hosts keep some keys for themselves; those never reach the panel.
 
 | Command | Default key (Mac: Command for Ctrl) |
 |---|---|
