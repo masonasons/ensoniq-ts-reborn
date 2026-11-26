@@ -1,6 +1,6 @@
 # Verification: Plan 8 (speech, keys and the Mac)
 
-Design: `docs/design/2026-11-26-ts-access-mac-design.md`. Branch `plan8-access-mac`, 2026-11-26. Decisions A132-A139;
+Design: `docs/design/2026-11-26-ts-access-mac-design.md`. Branch `plan8-access-mac`, 2026-11-26. Decisions A132-A141;
 A125's search gained a step (A134).
 
 ## Toolchains and suites
@@ -11,6 +11,7 @@ A125's search gained a step (A134).
 | MinGW-w64 i686 (`build`) | not run | not run | n/a |
 | Linux GCC x64 (`build-linux`, `build-linux-app`) | not run | not run | not run |
 | macOS arm64 (`build-mac-app`) | not run | not run | not run |
+| Windows 7 Ultimate SP1 x64 VM (the `build-dist` app checks, static runtime) | n/a | n/a | `app_tests: all passed` |
 
 - The machine this plan was built on has no MinGW (`C:\winlibs` is absent), no WSL and no Mac, so only MSVC ran.
   The core change is one new file (`src/app/display_speech.cpp`), plain C++17 without I/O. The first person to
@@ -42,6 +43,13 @@ A125's search gained a step (A134).
 - `tools\dist.ps1` wrote `dist\TS Reborn-1.0.0`: `TS Reborn.exe` (9 652 736 bytes) and `TS Reborn.vst3`
   (10 177 536 bytes), each with Prism linked in, plus the six ROMs beside the exe and inside the VST3.
   `dumpbin /dependents` on both lists only Windows' own DLLs: no Visual C++ runtime and no Prism DLL.
+- ASIO (A140): `TS Reborn: ASIO enabled (C:/programs/asiosdk/ASIOSDK)` at configure; the release exe holds JUCE's
+  `ASIOAudioIODevice` and lists no ASIO or runtime DLL.
+- Windows 7 (A141): `tools\check_win7.ps1` reports all imports present on Windows 7 for the Standalone (469), the VST3
+  (479) and the app checks (473), in `build-app` and `build-dist`. The `build-dist` app checks, the VST3 package and the
+  six ROMs were copied into the user's Windows 7 VM (libvirt `win7` on the Galaxybook) through the QEMU guest agent, at
+  the paths they were compiled with, and run there as SYSTEM without a desktop: `app_tests: all passed`, VST3 note peak
+  0.1384 / 0.1320, VST3 editor 1546 x 552.
 - `TSR_RELEASE_VST3` on that package: `app_tests: all passed`, on its own ROMs, VST3 note peak 0.1384 / 0.1320.
 - The MSVC build of Prism needed Visual Studio's ATL component (`atlbase.h`). It was installed into the VS 2022 Build
   Tools on 2026-11-26 with the user's agreement (AGENTS.md "Building").
@@ -78,6 +86,10 @@ MSVC only (see above).
 - **Settings with VoiceOver** (A139). In the Standalone on the Mac, Command+comma, then Tab down to the Keys group:
   VoiceOver reads the key list, its rows, Assign key, Clear key, Reset all keys and the keys status box. The user
   ran it (2026-11-26): no difference, Keys is still not reached. Open.
+- **ASIO** (A140). In the release Standalone, choose ASIO as the audio driver, an ASIO device, and play; Driver control
+  panel opens the driver's window.
+- **Windows 7** (A141). On a Windows 7 desktop: the release Standalone opens, plays and draws the panel; the VST3 in a
+  host; speech through NVDA or JAWS there.
 - **Selection** (A138). Presets, a bank, then each soft button: the speech says "<name> selected" for each pick.
 - **Keys.**
   - Assign keys in Settings, KEYS with the keyboard alone. The screen reader reads each row's name and key, and

@@ -24,7 +24,7 @@ The Linux folder (built on Ubuntu 24.04) needs glibc 2.38 or later (Ubuntu 24.04
 
 A release folder holds Ensoniq's ROMs (below).
 
-The program and the plugins include [Prism](https://github.com/ethindp/prism) v0.18.4 by Ethin Probst, unmodified, under the Mozilla Public License 2.0; its source is at that address (tag `v0.18.4`).
+The program and the plugins include [Prism](https://github.com/ethindp/prism) v0.18.4 by Ethin Probst, unmodified, under the Mozilla Public License 2.0; its source is at that address (tag `v0.18.4`). The Windows program and VST3 run on Windows 7 SP1 and later; they include [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) 1.2.3 (MIT), which stands in for newer Windows functions on older Windows. The Windows program includes ASIO support built with the Steinberg ASIO SDK 2.3.4, used under its GPLv3 licence option.
 
 ## The ROMs
 

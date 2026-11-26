@@ -73,7 +73,10 @@ cmake --build build-mac-app --target TSReborn_Standalone TSReborn_VST3 TSReborn_
 
 The app build also fetches Prism v0.18.4 (A132), linked static. On Windows it needs the Visual Studio
 component "C++ ATL for latest build tools" (`Microsoft.VisualStudio.Component.VC.ATL`); on Linux glibc 2.34+,
-GCC 12+ and the D-Bus and GLib development packages. `-DENS_PRISM=OFF` builds the app without speech.
+GCC 12+ and the D-Bus and GLib development packages. `-DENS_PRISM=OFF` builds the app without speech. On Windows the Standalone has ASIO (A140): the SDK from
+`TSR_ASIO_SDK_DIR` (default `C:/programs/asiosdk/ASIOSDK`) or downloaded at configure; `tools\dist.ps1` requires it.
+The Windows binaries run on Windows 7 SP1 (A141): YY-Thunks and `app/source/Win7Compat.cpp` are linked in, and
+`tools\check_win7.ps1 <binary> [-BuildDir <folder>]` must report every import as present on Windows 7.
 Only `app/source/Speech.cpp` includes Prism. The checks route all speech to a recorder
 (`Speech::setSinkForTests`): no check may speak through the user's screen reader.
 

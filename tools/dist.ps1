@@ -37,13 +37,17 @@ if (-not (Test-Path build-dist\CMakeCache.txt)) {
     & cmake @cfg
     if ($LASTEXITCODE) { throw 'configure failed' }
 }
+# DECISION A140: a release always has ASIO; the configure stops if the SDK is neither found nor downloaded.
+& cmake -B build-dist -DTSR_ASIO=ON -DTSR_REQUIRE_ASIO=ON
+if ($LASTEXITCODE) { throw 'configure failed: ASIO is required for a release' }
 & cmake --build build-dist --config Release --target TSReborn_Standalone TSReborn_VST3
 if ($LASTEXITCODE) { throw 'build failed' }
 
 $art = 'build-dist\app\TSReborn_artefacts\Release'
 $out = "dist\TS Reborn-$version"
-if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+# Emptied rather than deleted: an Explorer window open on the folder keeps the folder itself from being removed.
 New-Item -ItemType Directory -Force $out | Out-Null
+Get-ChildItem -LiteralPath $out -Force | Remove-Item -Recurse -Force
 Copy-Item -LiteralPath "$art\Standalone\TS Reborn.exe" $out
 Copy-Item -LiteralPath "$art\VST3\TS Reborn.vst3" $out -Recurse
 Copy-Item -LiteralPath README.md, panel.png, LICENSE $out
