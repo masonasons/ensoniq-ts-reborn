@@ -1,6 +1,6 @@
 # Verification: Plan 8 (speech, keys and the Mac)
 
-Design: `docs/design/2026-11-26-ts-access-mac-design.md`. Branch `plan8-access-mac`, 2026-11-26. Decisions A132-A138;
+Design: `docs/design/2026-11-26-ts-access-mac-design.md`. Branch `plan8-access-mac`, 2026-11-26. Decisions A132-A139;
 A125's search gained a step (A134).
 
 ## Toolchains and suites
@@ -28,6 +28,9 @@ A125's search gained a step (A134).
   - In `panel_keys` (A137, A138): every control of the settings page and of the audio and MIDI page that takes the
     keyboard focus has a title; the ROM box says "All six ROM files found."; after Presets, Bank 3 and Soft 4 the
     read key says "PSET, BOREALISPAD selected, SITAR-PAD VELO-ORIENT".
+  - In `panel_keys` (A139, after the plan): in a 500-pixel view, Tab from the settings page's first control reaches
+    the key list in 12 steps, each control in view as the traverser hands it over. With the scroll switched off, 4
+    were out of view and the check failed.
 - All app checks pass. The built VST3, with Prism linked in, loads through JUCE's host: VST3 note peak
   0.1384 / 0.1320, editor 1546 x 552.
 - What the checks heard (through the recorder, not a voice):
@@ -72,6 +75,9 @@ MSVC only (see above).
   - A ROM folder without the ROMs: the focus lands in the ROM files box, which says what is wrong.
   - Erase memory asks in a system dialog; Escape closes the window.
   - The Standalone window has the system title bar and no Options button.
+- **Settings with VoiceOver** (A139). In the Standalone on the Mac, Command+comma, then Tab down to the Keys group:
+  VoiceOver reads the key list, its rows, Assign key, Clear key, Reset all keys and the keys status box. The user
+  ran it (2026-11-26): no difference, Keys is still not reached. Open.
 - **Selection** (A138). Presets, a bank, then each soft button: the speech says "<name> selected" for each pick.
 - **Keys.**
   - Assign keys in Settings, KEYS with the keyboard alone. The screen reader reads each row's name and key, and

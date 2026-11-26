@@ -199,6 +199,45 @@ void SettingsPage::focusFirst() {
     });
 }
 
+void SettingsPage::reveal(juce::Component& c) {
+    auto* view = findParentComponentOfClass<juce::Viewport>();
+    if (view == nullptr || !isParentOf(&c)) return;
+    const auto r = getLocalArea(&c, c.getLocalBounds());
+    const auto shown = view->getViewArea();
+    if (r.getY() < shown.getY() || r.getHeight() > shown.getHeight())
+        view->setViewPosition(0, r.getY() - 40);
+    else if (r.getBottom() > shown.getBottom())
+        view->setViewPosition(0, r.getBottom() - shown.getHeight() + 40);
+}
+
+// DECISION A139: JUCE gives a screen reader the new focus while the control takes it (Component::
+// internalKeyboardFocusGain), before any focus listener runs, and leaves a control outside the window out of what it
+// sees (AccessibilityHandler::isVisibleWithinParent). So the page is scrolled here, before the focus moves; scrolling
+// afterwards (the window's focus listener) left VoiceOver silent on every group below the window's edge.
+std::unique_ptr<juce::ComponentTraverser> SettingsPage::createKeyboardFocusTraverser() {
+    class Revealing final : public juce::KeyboardFocusTraverser {
+    public:
+        explicit Revealing(SettingsPage& page) : page_(page) {}
+        juce::Component* getDefaultComponent(juce::Component* parent) override {
+            return show(KeyboardFocusTraverser::getDefaultComponent(parent));
+        }
+        juce::Component* getNextComponent(juce::Component* current) override {
+            return show(KeyboardFocusTraverser::getNextComponent(current));
+        }
+        juce::Component* getPreviousComponent(juce::Component* current) override {
+            return show(KeyboardFocusTraverser::getPreviousComponent(current));
+        }
+
+    private:
+        juce::Component* show(juce::Component* c) {
+            if (c != nullptr) page_.reveal(*c);
+            return c;
+        }
+        SettingsPage& page_;
+    };
+    return std::make_unique<Revealing>(*this);
+}
+
 void SettingsPage::refresh() {
     // DECISION A125: the folder in use; a package's own ROMs are shown as such, though not stored.
     const auto dir = proc_.romFolder();

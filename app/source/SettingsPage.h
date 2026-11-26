@@ -30,6 +30,10 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
     void focusFirst();  // the first control, when the window opens
+    // DECISION A139: scrolls the window's view so `c` shows. JUCE leaves a control outside the window out of what a
+    // screen reader sees, so Tab and Shift+Tab scroll the page to the next control before it takes the focus.
+    void reveal(juce::Component& c);
+    std::unique_ptr<juce::ComponentTraverser> createKeyboardFocusTraverser() override;
 
     // The checks: the key list as a screen reader reads it, the assignment as the keyboard makes it, and the boxes.
     juce::ListBox& keyList() { return keyList_; }

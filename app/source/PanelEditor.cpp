@@ -810,16 +810,11 @@ public:
     }
 
 private:
-    // Tab off the visible part scrolls the page so the focused control shows.
+    // A control focused another way (a click, an error box) is scrolled into view too. Tab and Shift+Tab scroll
+    // before the focus moves (A139).
     void globalFocusChanged(juce::Component* c) override {
-        auto* page = view_.getViewedComponent();
-        if (c == nullptr || page == nullptr || !page->isParentOf(c)) return;
-        const auto r = page->getLocalArea(c, c->getLocalBounds());
-        const auto shown = view_.getViewArea();
-        if (r.getY() < shown.getY())
-            view_.setViewPosition(0, r.getY() - 40);
-        else if (r.getBottom() > shown.getBottom())
-            view_.setViewPosition(0, r.getBottom() - shown.getHeight() + 40);
+        if (auto* page = static_cast<SettingsPage*>(view_.getViewedComponent()); c != nullptr && page != nullptr)
+            page->reveal(*c);
     }
     void componentMovedOrResized(juce::Component&, bool, bool wasResized) override {
         if (wasResized) fit();

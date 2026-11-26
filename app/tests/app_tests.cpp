@@ -1294,6 +1294,26 @@ void panelKeys(const juce::File& dir) {
     walk(audio);
     for (const auto& u : untitled) std::printf("  untitled: %s\n", u.toRawUTF8());
     CHECK(untitled.isEmpty());
+    // A139: in a window shorter than the page, Tab from the first control reaches the key list, and each control is
+    // in view when the traverser hands it over (before it takes the focus, when the screen reader is told).
+    {
+        juce::Viewport view;
+        view.setViewedComponent(&page, false);
+        view.setSize(page.getWidth(), 500);
+        auto traverser = page.createKeyboardFocusTraverser();
+        juce::Component* c = traverser->getDefaultComponent(&page);
+        int steps = 0, hidden = 0;
+        bool reachedKeys = false;
+        while (c != nullptr && steps++ < 100 && !reachedKeys) {
+            const auto r = page.getLocalArea(c, c->getLocalBounds());
+            if (!view.getViewArea().intersects(r)) ++hidden;
+            reachedKeys = c == &page.keyList();
+            c = traverser->getNextComponent(c);
+        }
+        std::printf("  settings Tab: %d steps to the key list, %d out of view\n", steps, hidden);
+        CHECK(reachedKeys && hidden == 0 && view.getViewPositionY() > 0);
+        view.setViewedComponent(nullptr, false);
+    }
     CHECK(page.romText().startsWith("All six ROM files found."));
     CHECK(audio.statusText().contains("TS line.") && audio.statusText().isNotEmpty());
     std::printf("  audio status: %s\n", audio.statusText().replace("\n", " / ").toRawUTF8());
