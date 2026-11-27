@@ -187,7 +187,7 @@ Settings > Presets > **Install presets...** (A142-A144) writes a preset file for
 
   **Choose...** and **Use default** set each folder. Komplete Kontrol presets are written only when Komplete Kontrol is installed, or when you chose their folder. With **Komplete Kontrol previews** on, each gets a 4-second clip played by the emulated TS, which Komplete Kontrol's browser plays; the knob page has Volume, Data Entry, the wheels, the CV pedal and Sound. Komplete Kontrol lists them under User after its next scan.
 - **Installing again** replaces only the files installed before (a receipt in each folder lists them), all at once once everything is ready, and puts the old ones back if that fails. Presets you saved in those folders yourself are kept. **Cancel install** stops before anything is replaced. With previews it takes about two minutes (eight emulated TS-10s run at once).
-- **From the command line:** `tsrpresets --roms <ROM folder> [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] [--no-previews] [--threads N]` (in the release folder; built as the `TSReborn_Presets` target) writes the same files; `--defaults` uses the folders above.
+- **From the command line:** `tsrpresets [--roms <ROM folder>] [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] [--no-previews] [--threads N]` (in the release folder; built as the `TSReborn_Presets` target) writes the same files; `--defaults` uses the folders above. Without `--roms` it uses a `roms` folder beside it or, in the Mac release folder, the ROMs inside the bundles beside it: `./tsrpresets --defaults` there writes the VST3 and AU presets.
 ## Firmware behaviours to know
 
 These are OS v3.10's own behaviour. The app does not work around them, except where stated.

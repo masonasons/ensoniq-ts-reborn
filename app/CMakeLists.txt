@@ -141,6 +141,14 @@ target_compile_definitions(TSReborn_AppTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE
   TSR_ROM_DIR="${ENS_ROM_DIR}" TSR_DISK_DIR="${ENS_DISK_DIR}"
   TSR_VST3_PATH="$<GENEX_EVAL:$<TARGET_PROPERTY:TSReborn_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>")
 add_dependencies(TSReborn_AppTests TSReborn_VST3)
+if(APPLE)
+  # The built AU, loaded through AudioToolbox as a Mac host does, for the .aupreset check (A144).
+  target_sources(TSReborn_AppTests PRIVATE tests/au_host_mac.cpp)
+  target_compile_definitions(TSReborn_AppTests PRIVATE
+    TSR_AU_PATH="$<GENEX_EVAL:$<TARGET_PROPERTY:TSReborn_AU,JUCE_PLUGIN_ARTEFACT_FILE>>")
+  target_link_libraries(TSReborn_AppTests PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+  add_dependencies(TSReborn_AppTests TSReborn_AU)
+endif()
 if(TSR_WIN7_OBJS)
   target_sources(TSReborn_AppTests PRIVATE ${TSR_WIN7_OBJS})  # checked as it ships (A141)
 endif()

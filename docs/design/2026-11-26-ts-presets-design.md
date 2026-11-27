@@ -41,4 +41,4 @@ A preset's state is `<TSState version="1" preset="1" select="…"/>`. The proces
 
 - **S8 and S9 sampled sounds:** they depend on what the user loads.
 - **Sound types:** the TS has none, so the types come from words in the names.
-- **AU presets:** written on the Mac only; not built or tried here.
+- **AU presets:** written on the Mac only. Built and checked on the Mac afterwards (2026-11-26): the app checks load one into the built AU through AudioToolbox (`au_preset`, A144); Logic itself is for the user.

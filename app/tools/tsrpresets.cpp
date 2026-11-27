@@ -1,15 +1,30 @@
 // tsrpresets: writes TS Reborn's preset files from the command line, as Settings > Presets > Install presets does
 // (A143, A144). After the user's HS2 Port (plugin/tools/hs2presets.cpp).
 //
-//   tsrpresets --roms <ROM folder> [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] [--no-previews] [--threads N]
+//   tsrpresets [--roms <ROM folder>] [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] [--no-previews] [--threads N]
 //
 // --defaults writes to the standard folders: VST3, AU on the Mac, and Komplete Kontrol's when it is installed.
+// Without --roms the ROMs beside the program are used: a `roms` folder, or the ones inside the release folder's
+// bundles (the Mac's release has them only there, A126).
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <cstdio>
 
 #include "../source/PresetExport.h"
 #include "../source/RomFolder.h"
+
+namespace {
+
+// DECISION A144: the ROM folder when --roms is not given, in the order a release folder holds them.
+juce::File romsBesideProgram() {
+    const auto here = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+    for (const auto* rel : {"roms", "TS Reborn.app/Contents/Resources/roms",
+                            "TS Reborn.component/Contents/Resources/roms", "TS Reborn.vst3/Contents/Resources/roms"})
+        if (here.getChildFile(rel).isDirectory()) return here.getChildFile(rel);
+    return {};
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI juce;  // the message manager JUCE's file and audio-format classes expect
@@ -34,7 +49,7 @@ int main(int argc, char** argv) {
         else if (a == "--threads") options.threads = value().getIntValue();
         else {
             std::fprintf(stderr,
-                         "usage: tsrpresets --roms <ROM folder> [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] "
+                         "usage: tsrpresets [--roms <ROM folder>] [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] "
                          "[--no-previews] [--threads N]\n");
             return 2;
         }
@@ -46,6 +61,11 @@ int main(int argc, char** argv) {
     }
     if (vst3 == juce::File() && au == juce::File() && nks == juce::File()) {
         std::fprintf(stderr, "no destination: give --vst3, --au, --nks or --defaults\n");
+        return 2;
+    }
+    if (roms == juce::File()) roms = romsBesideProgram();
+    if (roms == juce::File()) {
+        std::fprintf(stderr, "no ROMs beside the program: give --roms <ROM folder>\n");
         return 2;
     }
     ens::ts::RomSet set;

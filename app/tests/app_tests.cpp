@@ -34,6 +34,9 @@
 #include "../source/RomFolder.h"
 #include "../source/SettingsPage.h"
 #include "../source/Speech.h"
+#if JUCE_MAC
+#include "au_host_mac.h"
+#endif
 #include "app/analog_map.h"
 #include "app/display_speech.h"
 #include "app/panel_layout.h"
@@ -2334,6 +2337,36 @@ void vst3(const juce::File& dir, const juce::File& bundle, bool ownRoms) {
     if (ownRoms) CHECK(AppSettings().romFolder() == juce::File());
 }
 
+#if JUCE_MAC
+// A144: an .aupreset as Install presets writes it, loaded into the built AU the way a Mac host does (AudioToolbox,
+// kAudioUnitProperty_ClassInfo with the file's property list; the AU registered for this process only). R3-2's
+// program 14 on a cold U0: the host shows the preset's name and the AU's next state saves that selection. With
+// `ownRoms` (the release AU) no ROM folder is set: it boots on the ROMs in its own bundle.
+void auPreset(const juce::File& dir, const juce::File& bundle, bool ownRoms) {
+    if (!bundle.exists()) {
+        std::printf("  skip: AU not found: %s\n", bundle.getFullPathName().toRawUTF8());
+        CHECK(!ownRoms);
+        return;
+    }
+    if (!ownRoms && !haveRoms()) return;
+    setSettingsDir(dir);
+    if (!ownRoms) AppSettings().setRomFolder(juce::File(TSR_ROM_DIR));
+    CHECK(dir.createDirectory());
+    const auto file = dir.getChildFile("2-3 AU CHECK.aupreset");
+    CHECK(file.replaceWithText(makeAuPreset(presetState({3, 14}), "2-3 AU CHECK")));
+    const auto r = auLoadPreset(bundle.getFullPathName().toStdString(), file.getFullPathName().toStdString(), 600);
+    if (!r.error.empty()) std::printf("  AU preset: %s\n", r.error.c_str());
+    CHECK(r.error.empty());
+    juce::MemoryBlock mb(r.pluginState.data(), r.pluginState.size());
+    const auto st = xmlOf(mb);
+    std::printf("  AU after a preset: \"%s\", select %s\n", r.presetName.c_str(),
+                st ? st->getStringAttribute("select").toRawUTF8() : "?");
+    CHECK(r.presetName == "2-3 AU CHECK");
+    CHECK(st != nullptr && st->getStringAttribute("select") == "b000002003c00e");
+    if (ownRoms) CHECK(AppSettings().romFolder() == juce::File());
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -2390,6 +2423,15 @@ int main() {
         std::printf("  skip: TSR_RELEASE_VST3 not set\n");
     else
         vst3(dir.getChildFile("release"), juce::File(release), true);
+#if JUCE_MAC
+    // TSR_RELEASE_AU=<a release folder's TS Reborn.component>: that bundle, on its own ROMs, instead of the built
+    // one. Only one of them: AudioComponentRegister takes an AU's identity once per process, and both have the same.
+    const auto releaseAu = juce::SystemStats::getEnvironmentVariable("TSR_RELEASE_AU", {});
+    if (releaseAu.isEmpty())
+        auPreset(dir.getChildFile("au"), juce::File(TSR_AU_PATH), false);
+    else
+        auPreset(dir.getChildFile("release-au"), juce::File(releaseAu), true);
+#endif
     dir.deleteRecursively();
     std::printf(failures == 0 ? "app_tests: all passed\n" : "app_tests: %d failed\n", failures);
     return failures == 0 ? 0 : 1;
