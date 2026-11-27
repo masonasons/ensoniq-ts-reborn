@@ -6,7 +6,7 @@ It is built from the same code as a Standalone program (`TS Reborn.exe`) and a V
 
 The display can be spoken through the running screen reader (NVDA, JAWS, VoiceOver, Orca and others) or a system voice, by the Prism library, and every panel button can be given a computer key (Plan 8: "Speech and the computer keyboard" below).
 
-The design is `docs/design/2026-11-13-ts-emulator-design.md` (Plan 8: `docs/design/2026-11-26-ts-access-mac-design.md`), the decisions are `A100` to `A141` in `docs/decisions.md` (`# App`), and the verification report is `docs/verification-plan8.md`.
+The design is `docs/design/2026-11-13-ts-emulator-design.md` (Plan 8: `docs/design/2026-11-26-ts-access-mac-design.md`), the decisions are `A100` to `A144` in `docs/decisions.md` (`# App`), and the verification report is `docs/verification-plan8.md`.
 
 ## Building
 
@@ -171,6 +171,23 @@ On the panel, a key holds its button down for as long as the key is down, so key
 
 **Key help** (A136). While key help is on, a key does nothing but say what it is set to ("Ctrl + 1: Bank 0", or "J: not set"; Space on a focused button says "presses" and the button's name). Tab and Shift+Tab still move the focus. The key help key or Escape turns it off; so does the app leaving the foreground.
 
+## Presets for the DAW and Komplete Kontrol
+
+Settings > Presets > **Install presets...** (A142-A144) writes a preset file for each of the TS's 540 sounds, so a DAW's preset browser and Komplete Kontrol can pick them:
+
+- **The sounds.** The ROM BankSets R2-R7 (360 sounds, the same on every TS-10), the user BankSets U0 and U1 (120) and the 60 presets. The names are read from the emulated TS on your ROMs as the files are written: it selects each sound and takes the name its display underlines. U0, U1 and the presets live in the instance's memory: their files are named from the factory memory and select that place, so they play whatever your memory holds there.
+- **What a preset does.** It holds only the selection (the BankSet and the program). Loading one selects that sound and keeps the instance's memory and its controls (Volume and the rest); it works in the VST3 and the AU, not in the Standalone, which keeps its own memory file (A121).
+- **The files.** Each sound is "<bank>-<position> <NAME>" (for example `0-4 FANTASIA`, R3's bank 0, the fourth sound) in a folder per group: `R3 ROM BankSet`, `U0 User BankSet`, `Presets` and so on.
+
+  | Format | Windows | Mac |
+  |---|---|---|
+  | VST3 (`.vstpreset`) | `Documents\VST3 Presets\TS Reborn\TS Reborn\` | `~/Library/Audio/Presets/TS Reborn/TS Reborn/` |
+  | Audio Unit (`.aupreset`) | - | the same folder |
+  | Komplete Kontrol (`.nksf`) | `Documents\Native Instruments\User Content\TS Reborn\` | `~/Documents/Native Instruments/User Content/TS Reborn/` |
+
+  **Choose...** and **Use default** set each folder. Komplete Kontrol presets are written only when Komplete Kontrol is installed, or when you chose their folder. With **Komplete Kontrol previews** on, each gets a 4-second clip played by the emulated TS, which Komplete Kontrol's browser plays; the knob page has Volume, Data Entry, the wheels, the CV pedal and Sound. Komplete Kontrol lists them under User after its next scan.
+- **Installing again** replaces only the files installed before (a receipt in each folder lists them), all at once once everything is ready, and puts the old ones back if that fails. Presets you saved in those folders yourself are kept. **Cancel install** stops before anything is replaced. With previews it takes about two minutes (eight emulated TS-10s run at once).
+- **From the command line:** `tsrpresets --roms <ROM folder> [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] [--no-previews] [--threads N]` (in the release folder; built as the `TSReborn_Presets` target) writes the same files; `--defaults` uses the folders above.
 ## Firmware behaviours to know
 
 These are OS v3.10's own behaviour. The app does not work around them, except where stated.

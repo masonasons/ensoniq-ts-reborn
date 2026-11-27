@@ -29,6 +29,7 @@
 #include "../source/KeyMap.h"
 #include "../source/MemoryFile.h"
 #include "../source/PanelEditor.h"
+#include "../source/PresetExport.h"
 #include "../source/Processor.h"
 #include "../source/RomFolder.h"
 #include "../source/SettingsPage.h"
@@ -1122,6 +1123,101 @@ void keyMapRules(const juce::File& dir) {
     CHECK(AppSettings().speechMode() == SpeechMode::Never);
 }
 
+// preset_formats (A144): a .vstpreset's header, chunk list and component state; an .nksf's RIFF chunks in order with
+// the .vstpreset inside PCHK; an .aupreset's state; a preset state's select and preset flag.
+void presetFormats() {
+    const ens::app::SoundSlot slot{3, 14};
+    const auto state = presetState(slot);
+    const auto xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(xml != nullptr && xml->getStringAttribute("select") == "b000002003c00e" &&
+          xml->getIntAttribute("preset") == 1);
+    CHECK(xml != nullptr && xml->getNumChildElements() == 0);  // no parameters, no RAM: the instance keeps them
+    const auto vst = makeVstPreset(state);
+    const auto* v = static_cast<const char*>(vst.getData());
+    CHECK(std::memcmp(v, "VST3", 4) == 0 && juce::String(v + 8, 32) == "ABCDEF019182FAEB5473726554737262");
+    const auto listAt = static_cast<size_t>(*reinterpret_cast<const juce::int64*>(v + 40));
+    CHECK(listAt == 48 + state.getSize() && std::memcmp(v + listAt, "List", 4) == 0 &&
+          std::memcmp(v + listAt + 8, "Comp", 4) == 0);
+    CHECK(std::memcmp(v + 48, state.getData(), state.getSize()) == 0);
+    const auto nks = makeNksPreset(slot, "6-STRING", vst);
+    const auto* n = static_cast<const char*>(nks.getData());
+    CHECK(std::memcmp(n, "RIFF", 4) == 0 && std::memcmp(n + 8, "NIKS", 4) == 0);
+    std::vector<juce::String> ids;
+    for (size_t at = 12; at + 8 <= nks.getSize();) {
+        ids.push_back(juce::String(n + at, 4));
+        const auto size = static_cast<size_t>(*reinterpret_cast<const juce::uint32*>(n + at + 4));
+        if (ids.back() == "PCHK") CHECK(std::memcmp(n + at + 12, vst.getData(), vst.getSize()) == 0);
+        at += 8 + size + (size & 1);
+    }
+    CHECK((ids == std::vector<juce::String>{"NISI", "NICA", "PLID", "PCHK"}));
+    CHECK(presetName(slot, "6-STRING") == "2-3 6-STRING");
+    const auto au = makeAuPreset(state, "2-3 6-STRING");
+    CHECK(au.contains("<key>jucePluginState</key>") &&
+          au.contains(juce::Base64::toBase64(state.getData(), state.getSize())));
+}
+
+// preset_state_selects (A142): a preset's state on a booted plugin instance over the same program number (U0-2, 14)
+// moves it to R3-2, keeps the Volume and saves the new selection.
+void presetStateSelects(const juce::File& dir) {
+    if (!realRoms(dir)) return;
+    TsProcessor p;
+    if (!p.engine()) return;
+    p.prepareToPlay(48000, 480);
+    run(p, kBoot);
+    p.engine()->post({ens::app::Event::Kind::Button, static_cast<uint8_t>(ens::ts::Button::Bank2), true, 0});
+    run(p, 100);
+    p.engine()->post({ens::app::Event::Kind::Button, static_cast<uint8_t>(ens::ts::Button::Bank2), false, 0});
+    run(p, 300);
+    press(p, ens::ts::Button::Soft3);
+    CHECK(rowStarts(p, 0, "U0-2"));
+    p.params().getParameter("volume")->setValueNotifyingHost(0.3f);
+    const auto preset = presetState({3, 14});
+    p.setStateInformation(preset.getData(), static_cast<int>(preset.getSize()));
+    run(p, 600);
+    std::printf("  preset loaded: %s\n", ens::ts::rowText(p.engine()->snapshot().panel, 0).c_str());
+    CHECK(rowStarts(p, 0, "R3-2"));
+    CHECK(feq(p.params().getParameter("volume")->getValue(), 0.3f));
+    CHECK(xmlOf(stateOf(p))->getStringAttribute("select") == "b000002003c00e");
+}
+
+// preset_export (A144): three slots into temp folders (never the user's): the files, named by the TS, the previews and
+// the receipts; a second install replaces its own files and keeps one the user saved; a cancelled one replaces none.
+void presetExport(const juce::File& dir) {
+    if (!haveRoms()) return;
+    ens::ts::RomSet roms;
+    checkRomFolder(juce::File(TSR_ROM_DIR), &roms);
+    PresetExportOptions o;
+    o.vst3Root = dir.getChildFile("vst3");
+    o.nksRoot = dir.getChildFile("nks");
+    o.threads = 2;
+    o.slots = {{3, 3}, {2, 59}, {0, 81}};
+    auto r = exportPresets(roms, o);
+    for (const auto& e : r.errors) std::printf("  export: %s\n", e.toRawUTF8());
+    CHECK(r.errors.isEmpty() && r.presets == 3 && r.previews == 3);
+    const auto fantasia = o.vst3Root.getChildFile("R3 ROM BankSet/0-4 FANTASIA.vstpreset");
+    CHECK(fantasia.existsAsFile() &&
+          o.vst3Root.getChildFile("R2 ROM BankSet/9-6 REMEMBER-ME.vstpreset").existsAsFile());
+    CHECK(o.vst3Root.getChildFile("Presets/3-4 BOREALISPAD.vstpreset").existsAsFile());
+    CHECK(o.nksRoot.getChildFile("R3 ROM BankSet/0-4 FANTASIA.nksf").existsAsFile());
+    const auto ogg = o.nksRoot.getChildFile("R3 ROM BankSet/.previews/0-4 FANTASIA.nksf.ogg");
+    CHECK(ogg.getSize() > 10000);
+    CHECK(o.vst3Root.getChildFile(".tsreborn-vstpreset-presets.json").existsAsFile());
+    // A preset the user saved there is kept; the exporter's own are replaced in place.
+    const auto mine = o.vst3Root.getChildFile("R3 ROM BankSet/My own.vstpreset");
+    mine.replaceWithText("mine");
+    const auto stamp = fantasia.getLastModificationTime();
+    juce::Thread::sleep(1100);
+    r = exportPresets(roms, o);
+    CHECK(r.errors.isEmpty() && mine.loadFileAsString() == "mine" && fantasia.getLastModificationTime() > stamp);
+    CHECK(!o.vst3Root.getChildFile("R3 ROM BankSet/0-4 FANTASIA (2).vstpreset").exists());
+    // Cancelled: nothing replaced, no staging left behind.
+    std::atomic<bool> cancel{true};
+    const auto before = fantasia.getLastModificationTime();
+    r = exportPresets(roms, o, {}, &cancel);
+    CHECK(!r.errors.isEmpty() && fantasia.getLastModificationTime() == before);
+    CHECK(o.vst3Root.findChildFiles(juce::File::findDirectories, false, ".tsreborn-install-*").isEmpty());
+}
+
 // panel_chord (A135): BankSet held by its key while Bank 2's key is pressed, then Bank 9 and Soft 6 (a player's way to
 // BankSet 2, bank 9, the sixth sound), all by mapped keys: the display ends as tsemu's --press 5600:BANKSET+BANK2
 // --press 6600:BANK9 --press 7600:SOFT6 ends, REMEMBER-ME underlined. BankSet is on Shift+Z, so the 2 arrives with
@@ -2201,6 +2297,29 @@ void vst3(const juce::File& dir, const juce::File& bundle, bool ownRoms) {
     std::printf("  VST3 note peak: %.4f %.4f\n", l, r);
     CHECK(l > 0.001f && r > 0.001f);
 
+    // A144: a preset file's state through the VST3 wrapper (IComponent::setState, as a DAW loads a .vstpreset):
+    // R3-2's program 14; the plugin's next state saves that selection.
+    // JUCE's VST3 host keeps a plugin's state as <VST3PluginState><IComponent>base64</IComponent>...: the component's
+    // own state, which is what a .vstpreset's Comp chunk holds.
+    const auto preset = presetState({3, 14});
+    juce::XmlElement host("VST3PluginState");
+    host.createNewChildElement("IComponent")->addTextElement(preset.toBase64Encoding());
+    juce::MemoryBlock hostState;
+    juce::AudioProcessor::copyXmlToBinary(host, hostState);
+    plugin->setStateInformation(hostState.getData(), static_cast<int>(hostState.getSize()));
+    for (int b = 0; b < 60; ++b) {
+        buf.clear();
+        plugin->processBlock(buf, midi);
+    }
+    std::unique_ptr<juce::XmlElement> st;
+    if (const auto back = xmlOf(stateOf(*plugin)))
+        if (const auto* comp = back->getChildByName("IComponent")) {
+            juce::MemoryBlock mb;
+            if (mb.fromBase64Encoding(comp->getAllSubText())) st = xmlOf(mb);
+        }
+    std::printf("  VST3 after a preset: select %s\n", st ? st->getStringAttribute("select").toRawUTF8() : "?");
+    CHECK(st != nullptr && st->getStringAttribute("select") == "b000002003c00e");
+
     // The host-side editor makes the plugin's IPlugView, which builds the panel editor at its default size
     // (A112), and closes it again without a crash.
     std::unique_ptr<juce::AudioProcessorEditor> ed(plugin->createEditorAndMakeActive());
@@ -2249,6 +2368,9 @@ int main() {
     keyMapRules(dir.getChildFile("keymap"));
     panelKeys(dir.getChildFile("keys"));
     panelChord(dir.getChildFile("chord"));
+    presetFormats();
+    presetStateSelects(dir.getChildFile("preset-state"));
+    presetExport(dir.getChildFile("preset-export"));
     diskDrive(dir.getChildFile("disk"));
     cdDrive(dir.getChildFile("cd"));
     cdDriveLoads(dir.getChildFile("cd-loads"));

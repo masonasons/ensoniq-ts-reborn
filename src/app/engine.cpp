@@ -139,6 +139,15 @@ void Engine::setSelect(const uint8_t* bytes, int len) {
     setSelProgram_ = bytes[len - 1];
 }
 
+// DECISION A142: a preset's selection is forced through at the next booted block start (see blockStart).
+void Engine::selectNow(const uint8_t* bytes, int len) {
+    setSelect(bytes, len);
+    if (setSelLen_ == 0) return;  // not a selection: nothing changes
+    requested_ = setSelProgram_;
+    forceSelect_ = true;
+    dirty_ = true;
+}
+
 void Engine::setProgram(int n) {
     n = std::clamp(n, 0, 127);
     if (n != requested_) {  // DECISION A105: only a changed request is sent; panel picks stay
@@ -183,7 +192,12 @@ void Engine::blockStart() {
         // DECISION A105: at the boot's end the restored select goes out once when it selects the request,
         // even for program 0: the boot leaves U0-0, and R2-0 differs from it only in its bank.
         const bool restore = setSelLen_ > 0 && setSelProgram_ == requested_;
-        if (requested_ >= 0 && (requested_ != current_ || (bootEnd && restore))) {
+        // DECISION A142: a preset's bytes go out even on the current program number, unless they are the selection.
+        const bool force = forceSelect_ && restore &&
+                           !(selectLen_ == setSelLen_ && std::equal(setSel_.begin(), setSel_.begin() + setSelLen_,
+                                                                     select_.begin()));
+        forceSelect_ = false;
+        if (requested_ >= 0 && (requested_ != current_ || (bootEnd && restore) || force)) {
             if (restore) {
                 sendSelect(setSel_.data(), setSelLen_);
             } else {

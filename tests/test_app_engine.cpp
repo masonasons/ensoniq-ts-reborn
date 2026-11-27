@@ -378,6 +378,33 @@ TEST(engine_restores_bank_and_preset) {
               {0xB0, 0x00, 0x00, 0x20, 0x00, 0xC0, 0x51}, 81, 1, "PSET");
 }
 
+// DECISION A142: a preset's selection goes out once booted even when its program number is the current one (R3-2's
+// program 14 over U0-2's), and not again when it is already the selection.
+TEST(engine_select_now_changes_bank_at_same_program) {
+    auto e = bootedEngine();
+    if (!e) return;
+    renderWanting(*e, 14, 400);
+    CHECK(startsWith(rowText(e->snapshot().panel, 0), "U0-2"));
+    const uint32_t sent = e->snapshot().programsSent;
+    const uint8_t r3[] = {0xB0, 0x00, 0x00, 0x20, 0x03, 0xC0, 0x0E};
+    e->selectNow(r3, 7);
+    renderWanting(*e, 14, 500);
+    app::Snapshot s = e->snapshot();
+    std::printf("  preset over the same program: [%s]\n", shown(s.panel).c_str());
+    CHECK(startsWith(rowText(s.panel, 0), "R3-2"));
+    CHECK(selectOf(s) == std::vector<uint8_t>(r3, r3 + 7));
+    CHECK_EQ(s.programsSent, sent + 1);
+    e->selectNow(r3, 7);  // already the selection
+    renderWanting(*e, 14, 300);
+    CHECK_EQ(e->snapshot().programsSent, sent + 1);
+    // Bad bytes select nothing.
+    const uint8_t bad[] = {0x90, 0x3C, 0x40};
+    e->selectNow(bad, 3);
+    renderWanting(*e, 14, 300);
+    s = e->snapshot();
+    CHECK(startsWith(rowText(s.panel, 0), "R3-2") && s.programsSent == sent + 1);
+}
+
 TEST(engine_analog_waits_for_boot) {
     auto e = makeEngine();
     if (!e) return;

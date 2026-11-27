@@ -77,6 +77,8 @@ GCC 12+ and the D-Bus and GLib development packages. `-DENS_PRISM=OFF` builds th
 `TSR_ASIO_SDK_DIR` (default `C:/programs/asiosdk/ASIOSDK`) or downloaded at configure; `tools\dist.ps1` requires it.
 The Windows binaries run on Windows 7 SP1 (A141): YY-Thunks and `app/source/Win7Compat.cpp` are linked in, and
 `tools\check_win7.ps1 <binary> [-BuildDir <folder>]` must report every import as present on Windows 7.
+`TSReborn_Presets` builds `tsrpresets` (A144), the preset files from the command line; the app checks write presets only
+into temp folders, never the user's preset folders.
 Only `app/source/Speech.cpp` includes Prism. The checks route all speech to a recorder
 (`Speech::setSinkForTests`): no check may speak through the user's screen reader.
 

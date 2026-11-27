@@ -1,5 +1,5 @@
 # Builds the TS Reborn Standalone and VST3 (MSVC x64, Release, static C++ runtime) in build-dist and
-# assembles "dist\TS Reborn-<version>": TS Reborn.exe, the TS Reborn.vst3 package, README.md with panel.png,
+# assembles "dist\TS Reborn-<version>": TS Reborn.exe, tsrpresets.exe (A144), the TS Reborn.vst3 package, README.md with panel.png,
 # LICENSE, the app guide, and the six ROM files the app loads, in roms\ beside the exe and again inside the VST3 package
 # (Contents\Resources\roms), so the VST3 finds them wherever it is installed. DECISION A126.
 # The ROMs are Ensoniq's.
@@ -40,7 +40,7 @@ if (-not (Test-Path build-dist\CMakeCache.txt)) {
 # DECISION A140: a release always has ASIO; the configure stops if the SDK is neither found nor downloaded.
 & cmake -B build-dist -DTSR_ASIO=ON -DTSR_REQUIRE_ASIO=ON
 if ($LASTEXITCODE) { throw 'configure failed: ASIO is required for a release' }
-& cmake --build build-dist --config Release --target TSReborn_Standalone TSReborn_VST3
+& cmake --build build-dist --config Release --target TSReborn_Standalone TSReborn_VST3 TSReborn_Presets
 if ($LASTEXITCODE) { throw 'build failed' }
 
 $art = 'build-dist\app\TSReborn_artefacts\Release'
@@ -49,6 +49,7 @@ $out = "dist\TS Reborn-$version"
 New-Item -ItemType Directory -Force $out | Out-Null
 Get-ChildItem -LiteralPath $out -Force | Remove-Item -Recurse -Force
 Copy-Item -LiteralPath "$art\Standalone\TS Reborn.exe" $out
+Copy-Item -LiteralPath "build-dist\app\TSReborn_Presets_artefacts\Release\tsrpresets.exe" $out  # A144
 Copy-Item -LiteralPath "$art\VST3\TS Reborn.vst3" $out -Recurse
 Copy-Item -LiteralPath README.md, panel.png, LICENSE $out
 Copy-Item -LiteralPath docs\tsapp.md "$out\APP-GUIDE.md"

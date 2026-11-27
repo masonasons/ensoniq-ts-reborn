@@ -594,11 +594,13 @@ void TsProcessor::setStateInformation(const void* data, int size) {
     } else if (!sel.empty()) {
         // A state with no RAM arriving before the first block: its select is the one the next boot
         // replays, and with no ROMs it waits for setRomFolder's restart. Once booted the running
-        // select stays what a state saves, and the engine sends this one when `sound` asks for it.
+        // select stays what a state saves.
+        // DECISION A142: a state with no RAM is a selection (a preset file, preset="1", is one): the instance keeps
+        // its memory and controls, and the bytes go out once booted even on the current program number.
         if (!engine_ || !engine_->snapshot().booted) startSelect_ = sel;
         if (engine_) {
             suspendProcessing(true);
-            engine_->setSelect(sel.data(), static_cast<int>(sel.size()));
+            engine_->selectNow(sel.data(), static_cast<int>(sel.size()));
             suspendProcessing(false);
         }
     }

@@ -60,7 +60,7 @@ if [ "$(uname -s)" = Darwin ]; then
         if [ -n "$juce_source" ]; then cfg+=("-DFETCHCONTENT_SOURCE_DIR_JUCE=$juce_source"); fi
         cmake "${cfg[@]}"
     fi
-    cmake --build $build --config Release --target TSReborn_Standalone TSReborn_VST3 TSReborn_AU
+    cmake --build $build --config Release --target TSReborn_Standalone TSReborn_VST3 TSReborn_AU TSReborn_Presets
 
     art=$build/app/TSReborn_artefacts/Release
     out="dist/TS Reborn-$version-macos"
@@ -69,6 +69,7 @@ if [ "$(uname -s)" = Darwin ]; then
     cp -R "$art/Standalone/TS Reborn.app" "$art/VST3/TS Reborn.vst3" "$art/AU/TS Reborn.component" "$out/"
     cp README.md panel.png LICENSE "$out/"
     cp docs/tsapp.md "$out/APP-GUIDE.md"
+    cp "$build/app/TSReborn_Presets_artefacts/Release/tsrpresets" "$out/"  # A144
     for bundle in "TS Reborn.app" "TS Reborn.vst3" "TS Reborn.component"; do
         copy_roms "$out/$bundle/Contents/Resources/roms"
         codesign --force --deep --sign - "$out/$bundle"
@@ -82,13 +83,14 @@ else
         if [ -n "$juce_source" ]; then cfg+=("-DFETCHCONTENT_SOURCE_DIR_JUCE=$juce_source"); fi
         cmake "${cfg[@]}"
     fi
-    cmake --build $build --target TSReborn_Standalone TSReborn_VST3
+    cmake --build $build --target TSReborn_Standalone TSReborn_VST3 TSReborn_Presets
 
     art=$build/app/TSReborn_artefacts/Release
     out="dist/TS Reborn-$version-linux"
     rm -rf "$out"
     mkdir -p "$out"
     cp "$art/Standalone/TS Reborn" "$out/"
+    cp "$build/app/TSReborn_Presets_artefacts/Release/tsrpresets" "$out/"  # A144
     cp -r "$art/VST3/TS Reborn.vst3" "$out/"
     cp README.md panel.png LICENSE "$out/"
     cp docs/tsapp.md "$out/APP-GUIDE.md"

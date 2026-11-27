@@ -67,6 +67,10 @@ public:
     // for, instead of a bare program change, and at the boot's end even when the machine is already on
     // that program number (R2-0 against the boot's U0-0). Call after loadRam; up to 8 bytes.
     void setSelect(const uint8_t* bytes, int len);
+    // DECISION A142: a preset's selection, as setSelect (the same checks) and the request for its program; once booted
+    // the bytes go out at the next block start even when the program number is the current one (R3-2 over U0-2 is
+    // the same program 14), unless they are the current selection already. Before the boot they are its replay.
+    void selectNow(const uint8_t* bytes, int len);
     // DECISION A124: answer the OS's power-on AUTO-LOAD ALL SAMPLED-SOUNDS question with *NO * (the VST3's
     // engines). Before the audio starts; kept across loadRam.
     void setAnswerAutoLoad(bool on);
@@ -197,6 +201,7 @@ private:
     uint64_t activeAt_ = 0;
     int requested_ = -1, current_ = -1;
     bool dirty_ = false, sending_ = false;
+    bool forceSelect_ = false;  // A142: selectNow's bytes go out at the next booted block start
     uint32_t programSeq_ = 0;
     uint8_t channel_ = 0;  // the channel last seen in a program change
     bool bankSeen_ = false;

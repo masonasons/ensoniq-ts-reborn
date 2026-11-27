@@ -74,6 +74,7 @@ SettingsPage::SettingsPage(TsProcessor& p)
       memSection_("Memory", kStrip),
       speechSection_("Speech", kStrip),
       keysSection_("Keys", kStrip),
+      presetsSection_("Presets", kStrip),
       chooseRoms_(dots("Choose folder")),
       changeMem_(dots("Change")),
       erase_(dots("Erase memory")),
@@ -82,7 +83,7 @@ SettingsPage::SettingsPage(TsProcessor& p)
     setTitle("TS Reborn settings");
     setFocusContainerType(FocusContainerType::focusContainer);
     int section = 1;
-    for (auto* s : {&romsSection_, &audioSection_, &memSection_, &speechSection_, &keysSection_}) {
+    for (auto* s : {&romsSection_, &audioSection_, &memSection_, &speechSection_, &keysSection_, &presetsSection_}) {
         addAndMakeVisible(s);
         s->setExplicitFocusOrder(section++);
     }
@@ -176,8 +177,59 @@ SettingsPage::SettingsPage(TsProcessor& p)
         keysSection_.addAndMakeVisible(c);
     keysSection_.addChildComponent(catcher_);
 
-    for (auto* t : {&romFolder_, &romFiles_, &memFile_, &memStatus_, &speechStatus_, &keyStatus_}) styleText(*t);
-    for (auto* b : {&chooseRoms_, &changeMem_, &copy_, &assign_, &clearKey_, &resetKeys_})
+    // Presets (A144): the folders, the previews, Install presets... and its progress.
+    label(vst3Label_, "VST3 presets");
+    label(nksLabel_, "Komplete Kontrol");
+    label(presetStatusLabel_, "Presets status");
+    tsr::titled(vst3Folder_, "VST3 preset folder", "Where the .vstpreset files go.", 1);
+    vst3Choose_.setButtonText(dots("Choose"));
+    vst3Default_.setButtonText("Use default");
+    tsr::titled(vst3Choose_, "Choose VST3 preset folder", "Choose where the .vstpreset files go.", 2);
+    tsr::titled(vst3Default_, "Default VST3 preset folder", "The standard VST3 preset folder again.", 3);
+    tsr::titled(nksFolder_, "Komplete Kontrol preset folder", "Where the .nksf files go, or that none are written.", 4);
+    nksChoose_.setButtonText(dots("Choose"));
+    nksDefault_.setButtonText("Use default");
+    tsr::titled(nksChoose_, "Choose Komplete Kontrol preset folder", "Choose where the .nksf files go.", 5);
+    tsr::titled(nksDefault_, "Default Komplete Kontrol preset folder",
+                "The standard Komplete Kontrol folder again (used only when Komplete Kontrol is installed).", 6);
+    tsr::titled(previews_, "Komplete Kontrol previews",
+                "Record a few seconds of each sound for Komplete Kontrol's browser. Takes about two minutes more.", 7);
+    install_.setButtonText(dots("Install presets"));
+    cancelInstall_.setButtonText("Cancel install");
+    tsr::titled(install_, "Install presets",
+                "Writes a preset file for each of the 540 sounds, named by the TS itself, after asking.", 8);
+    tsr::titled(cancelInstall_, "Cancel install", "Stops the install before any file is replaced.", 9);
+    tsr::titled(presetStatus_, "Presets status", "Where the presets go, the install's progress and its result.", 10);
+    previews_.setToggleState(prefs_.presetPreviews(), juce::dontSendNotification);
+    previews_.onClick = [this] { prefs_.setPresetPreviews(previews_.getToggleState()); };
+    vst3Choose_.onClick = [this] { choosePresetFolder("vst3"); };
+    nksChoose_.onClick = [this] { choosePresetFolder("nks"); };
+    vst3Default_.onClick = [this] {
+        prefs_.setPresetFolder("vst3", {});
+        presetFoldersText();
+    };
+    nksDefault_.onClick = [this] {
+        prefs_.setPresetFolder("nks", {});
+        presetFoldersText();
+    };
+    install_.onClick = [this] { confirmInstallPresets(); };
+    cancelInstall_.onClick = [this] { cancelInstall = true; };
+    cancelInstall_.setEnabled(false);
+    for (auto* c : std::initializer_list<juce::Component*>{&vst3Label_, &nksLabel_, &presetStatusLabel_, &vst3Folder_,
+                                                           &nksFolder_, &presetStatus_, &vst3Choose_, &vst3Default_,
+                                                           &nksChoose_, &nksDefault_, &previews_, &install_,
+                                                           &cancelInstall_})
+        presetsSection_.addAndMakeVisible(c);
+    previews_.setColour(juce::ToggleButton::textColourId, kBody);
+    presetFoldersText();
+    presetStatus_.refreshText("Install presets writes a preset file for each sound, for your DAW's preset browser and "
+                              "Komplete Kontrol. Loading one selects that sound and keeps this instance's memory.");
+
+    for (auto* t : {&romFolder_, &romFiles_, &memFile_, &memStatus_, &speechStatus_, &keyStatus_, &vst3Folder_,
+                    &nksFolder_, &presetStatus_})
+        styleText(*t);
+    for (auto* b : {&chooseRoms_, &changeMem_, &copy_, &assign_, &clearKey_, &resetKeys_, &vst3Choose_, &vst3Default_,
+                    &nksChoose_, &nksDefault_, &install_, &cancelInstall_})
         styleButton(*b, kButton, kText, kButtonEdge);
 
     keys_ = KeyMap::load(prefs_.keyMap());
@@ -190,7 +242,52 @@ SettingsPage::SettingsPage(TsProcessor& p)
     setSize(kWidth, layout());
 }
 
-SettingsPage::~SettingsPage() { setLookAndFeel(nullptr); }
+// Runs exportPresets off the message thread (it takes about two minutes with previews) and posts its progress and
+// result back through the message thread, to a page that may have closed meanwhile.
+class SettingsPage::Installer : public juce::Thread {
+public:
+    Installer(SettingsPage& page, juce::File roms, PresetExportOptions options)
+        : Thread("TS Reborn presets"), page_(&page), roms_(std::move(roms)), options_(std::move(options)) {}
+    void run() override {
+        PresetExportResult result;
+        ens::ts::RomSet set;
+        bool good = true;
+        for (const auto& s : checkRomFolder(roms_, &set)) good = good && s.state == RomFileStatus::Found;
+        if (!good) {
+            result.errors.add("The ROM folder does not hold the six ROM files.");
+        } else {
+            juce::uint32 last = 0;
+            result = exportPresets(set, options_,
+                                   [this, &last](int done, int total, const juce::String& what) {
+                                       const auto now = juce::Time::getMillisecondCounter();
+                                       if (now - last < 500 && done != total) return;  // twice a second
+                                       last = now;
+                                       const auto text =
+                                           what + ": " + juce::String(done) + " of " + juce::String(total);
+                                       juce::MessageManager::callAsync([page = page_, text] {
+                                           if (page != nullptr) page->presetStatus_.refreshText(text);
+                                       });
+                                   },
+                                   &page_->cancelInstall);
+        }
+        juce::MessageManager::callAsync([page = page_, result] {
+            if (page != nullptr) page->installFinished(result);
+        });
+    }
+
+private:
+    juce::Component::SafePointer<SettingsPage> page_;
+    juce::File roms_;
+    PresetExportOptions options_;
+};
+
+SettingsPage::~SettingsPage() {
+    if (installer_ != nullptr) {
+        cancelInstall = true;  // stops between sounds, before any live file is replaced
+        installer_->stopThread(60000);
+    }
+    setLookAndFeel(nullptr);
+}
 
 void SettingsPage::focusFirst() {
     juce::Component::SafePointer<SettingsPage> safe(this);
@@ -361,6 +458,27 @@ int SettingsPage::layout() {
         r.removeFromTop(kInner);
     }
     row(r, keyStatusLabel_, keyStatus_, 64);
+
+    r = place(presetsSection_, 2 * (40 + kInner + kRow + kInner) + kRow + kInner + kRow + kInner + 96);
+    for (auto [label, box, choose, reset] : {std::tuple{&vst3Label_, &vst3Folder_, &vst3Choose_, &vst3Default_},
+                                             std::tuple{&nksLabel_, &nksFolder_, &nksChoose_, &nksDefault_}}) {
+        row(r, *label, *box, 40);
+        auto line = r.removeFromTop(kRow).withTrimmedLeft(kLabelW);
+        choose->setBounds(line.removeFromLeft(110));
+        line.removeFromLeft(10);
+        reset->setBounds(line.removeFromLeft(110));
+        r.removeFromTop(kInner);
+    }
+    previews_.setBounds(r.removeFromTop(kRow).withTrimmedLeft(kLabelW));
+    r.removeFromTop(kInner);
+    {
+        auto line = r.removeFromTop(kRow).withTrimmedLeft(kLabelW);
+        install_.setBounds(line.removeFromLeft(150));
+        line.removeFromLeft(10);
+        cancelInstall_.setBounds(line.removeFromLeft(130));
+        r.removeFromTop(kInner);
+    }
+    row(r, presetStatusLabel_, presetStatus_, 96);
     return y - kGap + kPadY;
 }
 
@@ -553,4 +671,85 @@ void SettingsPage::confirmResetKeys() {
                 keysChanged("All keys reset.");
                 keyList_.grabKeyboardFocus();
             });
+}
+
+// --- Presets (A144) ---
+
+PresetExportOptions SettingsPage::presetOptions() const {
+    PresetExportOptions o;
+    const auto vst3 = prefs_.presetFolder("vst3"), nks = prefs_.presetFolder("nks");
+    o.vst3Root = vst3 != juce::File() ? vst3 : defaultVst3PresetFolder();
+    o.auRoot = defaultAuPresetFolder();  // the Mac's, beside the VST3 presets
+    o.nksRoot = nks != juce::File() ? nks : kompleteKontrolInstalled() ? defaultNksPresetFolder() : juce::File();
+    o.nksPreviews = prefs_.presetPreviews();
+    return o;
+}
+
+void SettingsPage::presetFoldersText() {
+    const auto o = presetOptions();
+    vst3Folder_.refreshText(o.vst3Root.getFullPathName() +
+                            (prefs_.presetFolder("vst3") == juce::File() ? " (the standard folder)" : ""));
+    nksFolder_.refreshText(o.nksRoot == juce::File()
+                               ? juce::String("Komplete Kontrol was not found, so no Komplete Kontrol presets are "
+                                              "written. Choose a folder to write them anyway.")
+                               : o.nksRoot.getFullPathName() +
+                                     (prefs_.presetFolder("nks") == juce::File() ? " (the standard folder)" : ""));
+}
+
+void SettingsPage::choosePresetFolder(const juce::String& kind) {
+    const auto o = presetOptions();
+    const auto start = kind == "vst3" ? o.vst3Root : o.nksRoot != juce::File() ? o.nksRoot : defaultNksPresetFolder();
+    chooser_ = std::make_unique<juce::FileChooser>(kind == "vst3" ? "Choose the VST3 preset folder"
+                                                                  : "Choose the Komplete Kontrol preset folder",
+                                                   start);
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [this, kind](const juce::FileChooser& fc) {
+                              const auto dir = fc.getResult();
+                              if (dir == juce::File()) return;  // cancelled
+                              prefs_.setPresetFolder(kind, dir);
+                              presetFoldersText();
+                              (kind == "vst3" ? vst3Folder_ : nksFolder_).grabKeyboardFocus();
+                          });
+}
+
+void SettingsPage::confirmInstallPresets() {
+    if (installer_ != nullptr) return;
+    const auto o = presetOptions();
+    juce::String where = "VST3: " + o.vst3Root.getFullPathName();
+    if (o.auRoot != juce::File()) where << "\nAudio Unit: " << o.auRoot.getFullPathName();
+    if (o.nksRoot != juce::File())
+        where << "\nKomplete Kontrol: " << o.nksRoot.getFullPathName() << (o.nksPreviews ? " (with previews)" : "");
+    confirm(this, "Install presets",
+            "Write a preset for each of the TS's 540 sounds, named by the TS itself from your ROMs?\n\n" + where +
+                "\n\nPresets installed here before are replaced; presets you saved there yourself are kept. It takes "
+                "about " + juce::String(o.nksRoot != juce::File() && o.nksPreviews ? "two minutes" : "a minute") + ".",
+            "Install", [this, o] {
+                cancelInstall = false;
+                install_.setEnabled(false);
+                cancelInstall_.setEnabled(true);
+                presetStatus_.refreshText("Starting the TS...");
+                presetStatus_.grabKeyboardFocus();  // the progress is read where it is written
+                installer_ = std::make_unique<Installer>(*this, proc_.romFolder(), o);
+                installer_->startThread();
+            });
+}
+
+void SettingsPage::installFinished(const PresetExportResult& r) {
+    if (installer_ != nullptr) installer_->stopThread(10000);
+    installer_.reset();
+    install_.setEnabled(true);
+    cancelInstall_.setEnabled(false);
+    juce::String text;
+    if (r.errors.isEmpty()) {
+        const auto o = presetOptions();
+        text << "Installed " << r.presets << " presets";
+        if (o.nksRoot != juce::File()) text << " for the DAW and Komplete Kontrol" << (r.previews > 0 ? ", with " +
+                                                 juce::String(r.previews) + " previews" : juce::String());
+        text << ".\nA DAW lists them under TS Reborn's presets; Komplete Kontrol under User after its next scan.";
+    } else {
+        text << "Nothing was replaced.\n" << r.errors.joinIntoString("\n");
+    }
+    presetStatus_.refreshText(text);
+    presetStatus_.setCaretPosition(0);
+    presetStatus_.grabKeyboardFocus();
 }

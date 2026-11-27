@@ -57,3 +57,12 @@ void AppSettings::setSpeechMode(SpeechMode m) {
 juce::String AppSettings::keyMap() const { return props_.getValue("keyMap"); }
 
 void AppSettings::setKeyMap(const juce::String& text) { set("keyMap", text); }
+
+juce::File AppSettings::presetFolder(const juce::String& kind) const {
+    const auto path = props_.getValue("presetFolder." + kind);
+    return juce::File::isAbsolutePath(path) ? juce::File(path) : juce::File();
+}
+
+void AppSettings::setPresetFolder(const juce::String& kind, const juce::File& dir) {
+    set("presetFolder." + kind, dir == juce::File() ? juce::String() : dir.getFullPathName());
+}

@@ -50,7 +50,7 @@ juce_add_binary_data(TSReborn_Art HEADER_NAME TsArt.h NAMESPACE TsArt
   SOURCES resources/ts10_logo.svg resources/ensoniq_logo.svg)
 
 set(TSR_SOURCES source/Processor.cpp source/PanelEditor.cpp source/AppSettings.cpp source/RomFolder.cpp
-  source/MemoryFile.cpp source/SettingsPage.cpp source/DiskDrive.cpp source/CdDrive.cpp source/KeyMap.cpp source/AudioMidiSettings.cpp
+  source/MemoryFile.cpp source/SettingsPage.cpp source/DiskDrive.cpp source/CdDrive.cpp source/KeyMap.cpp source/AudioMidiSettings.cpp source/PresetExport.cpp
   source/Speech.cpp)
 
 # Speech.cpp talks to Prism; the rest of the app sees only Speech.h.
@@ -148,3 +148,15 @@ target_link_libraries(TSReborn_AppTests
   PRIVATE ens_app TSReborn_Art juce::juce_audio_utils ${TSR_SPEECH_LIBS}
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 add_test(NAME app_tests COMMAND TSReborn_AppTests)
+
+# tsrpresets (A143, A144): the preset files from the command line, as Settings > Presets > Install presets.
+juce_add_console_app(TSReborn_Presets PRODUCT_NAME "tsrpresets" VERSION 1.0.0)
+target_sources(TSReborn_Presets PRIVATE tools/tsrpresets.cpp source/PresetExport.cpp source/RomFolder.cpp)
+set_target_properties(TSReborn_Presets PROPERTIES OUTPUT_NAME tsrpresets)  # juce_add_console_app keeps the target's name
+target_compile_definitions(TSReborn_Presets PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(TSReborn_Presets
+  PRIVATE ens_app juce::juce_audio_utils
+  PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+if(TSR_WIN7_OBJS)
+  target_sources(TSReborn_Presets PRIVATE ${TSR_WIN7_OBJS})
+endif()

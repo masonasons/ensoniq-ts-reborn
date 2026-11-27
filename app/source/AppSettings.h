@@ -26,6 +26,12 @@ public:
     juce::String keyMap() const;
     void setKeyMap(const juce::String& text);
 
+    // DECISION A144: the preset folders chosen in Settings, "vst3" or "nks"; juce::File() for the standard folder.
+    juce::File presetFolder(const juce::String& kind) const;
+    void setPresetFolder(const juce::String& kind, const juce::File& dir);
+    bool presetPreviews() const { return props_.getBoolValue("presetPreviews", true); }
+    void setPresetPreviews(bool on) { set("presetPreviews", on ? "1" : "0"); }
+
     void reload() { props_.reload(); }  // what another AppSettings saved since
 
 private:

@@ -2,8 +2,8 @@
 // The settings page (from KS-32 Reborn's), built for screen-reader use (A137): titled groups in a fixed Tab order,
 // ROMs (the folder and its six files, A125), Audio and MIDI (the Standalone only; the host owns the devices in a
 // plugin), Memory (the file, Erase A116 and, in a plugin, Copy to shared memory A117), Speech (A133) and Keys
-// (A135). What the page has to say is in read-only text boxes, not painted; when an action fails the focus moves to
-// the box that says why.
+// (A135), Presets (A144). What the page has to say is in read-only text boxes, not painted; when an action fails
+// the focus moves to the box that says why.
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <functional>
@@ -14,6 +14,7 @@
 #include "AppSettings.h"
 #include "AudioMidiSettings.h"
 #include "KeyMap.h"
+#include "PresetExport.h"
 #include "RomFolder.h"
 #include "Speech.h"
 
@@ -43,6 +44,10 @@ public:
     juce::String romText() const { return romFiles_.getText(); }
     juce::String memoryText() const { return memStatus_.getText(); }
     juce::String keyText() const { return keyStatus_.getText(); }
+    juce::String presetText() const { return presetStatus_.getText(); }
+    // DECISION A144: where Install presets writes: the folder chosen, else the standard one; NKS only when Komplete
+    // Kontrol is installed or a folder was chosen; AU on the Mac.
+    PresetExportOptions presetOptions() const;
 
 private:
     void timerCallback() override;  // a memory error raised since (a failed save), the speech backend, the file
@@ -57,6 +62,10 @@ private:
     void confirmResetKeys();
     void reloadPrefs();  // the settings file changed elsewhere: the speech mode and the keys again
     void speechText();   // the speech box: what Prism speaks through
+    void presetFoldersText();  // the two preset folder boxes (A144)
+    void choosePresetFolder(const juce::String& kind);
+    void confirmInstallPresets();
+    void installFinished(const PresetExportResult& r);
     // DECISION A135: the result said through a screen reader too, queued after what it says for the focus.
     void announce(const juce::String& text) {
         if (speech_.screenReader()) speech_.say(text, false);
@@ -112,6 +121,15 @@ private:
     juce::TextButton assign_, clearKey_, resetKeys_;
     juce::Label keyStatusLabel_;
     tsr::ReviewText keyStatus_;
+    // Presets (A144): installed on a thread of its own; the page is told of progress through the message thread.
+    tsr::Section presetsSection_;
+    juce::Label vst3Label_, nksLabel_, presetStatusLabel_;
+    tsr::ReviewText vst3Folder_, nksFolder_, presetStatus_;
+    juce::TextButton vst3Choose_, vst3Default_, nksChoose_, nksDefault_, install_, cancelInstall_;
+    tsr::AccessibleToggle previews_{"Komplete Kontrol previews"};
+    class Installer;
+    std::unique_ptr<Installer> installer_;
+    std::atomic<bool> cancelInstall{false};
 
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::String memNote_;   // the memory error last shown
