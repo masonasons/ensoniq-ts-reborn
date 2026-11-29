@@ -217,7 +217,16 @@ uint8_t Machine::ioRead(Region r, uint32_t a) {
     case Region::Fdc: return odd ? fdc_.read((a & 2) != 0) : 0;  // FDC A0 = CPU A1
     case Region::Scsi:  // DECISION T25: the WD33C93's A0 = CPU A1, odd bytes, as the FDC; T12 without the board
         return scsi_ && odd ? wd_.read((a & 2) != 0) : 0;
-    case Region::Iexp: return static_cast<uint8_t>(0xFF & ~iexpDown_);  // DECISION T9: upper bits high
+    case Region::Iexp: {
+        // DECISION A145: the host can hold the two Patch Select lines without changing the footswitch lines.
+        uint8_t down = iexpDown_;
+        if (hostPatchSelection_ != PatchSelection::PanelOrMidi) {
+            constexpr uint8_t kPatchBits = 0x0C;
+            static constexpr uint8_t kPatchStates[] = {0, 0, 0x04, 0x08, kPatchBits};
+            down = static_cast<uint8_t>((down & ~kPatchBits) | kPatchStates[static_cast<size_t>(hostPatchSelection_)]);
+        }
+        return static_cast<uint8_t>(0xFF & ~down);  // DECISION T9: upper bits high
+    }
     default: return 0;  // DECISION T12: unmapped space reads 0
     }
 }
@@ -356,14 +365,14 @@ void Machine::slot(int i, int n) {
     updateLines();
 }
 
-void Machine::runFrame(Audio& out) {
+void Machine::runFrame(Audio& out, int effectsMix, const BusLevels& levels) {
     Otto& otto = board_.otto();
     const int n = otto.activeVoices();  // a CPU write to ACTV mid-frame only moves the end
     int i = 0;
     do {
         slot(i++, n);
     } while (!otto.frameReady());
-    out = board_.route(otto.takeFrame(), board_.esp().halted() ? 0 : kEspSlotsPerFrame);
+    out = board_.route(otto.takeFrame(), board_.esp().halted() ? 0 : kEspSlotsPerFrame, effectsMix, levels);
 }
 
 }  // namespace ens::ts

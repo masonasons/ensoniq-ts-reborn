@@ -65,6 +65,9 @@ private:
     void presetFoldersText();  // the two preset folder boxes (A144)
     void choosePresetFolder(const juce::String& kind);
     void confirmInstallPresets();
+    void chooseNksSource();
+    void saveCurrentNks();
+    void startPresetInstall(const PresetExportOptions& options);
     void installFinished(const PresetExportResult& r);
     // DECISION A135: the result said through a screen reader too, queued after what it says for the focus.
     void announce(const juce::String& text) {
@@ -125,7 +128,7 @@ private:
     tsr::Section presetsSection_;
     juce::Label vst3Label_, nksLabel_, presetStatusLabel_;
     tsr::ReviewText vst3Folder_, nksFolder_, presetStatus_;
-    juce::TextButton vst3Choose_, vst3Default_, nksChoose_, nksDefault_, install_, cancelInstall_;
+    juce::TextButton vst3Choose_, vst3Default_, nksChoose_, nksDefault_, install_, cancelInstall_, importNks_, captureNks_;
     tsr::AccessibleToggle previews_{"Komplete Kontrol previews"};
     class Installer;
     std::unique_ptr<Installer> installer_;

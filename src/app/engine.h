@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "app/resampler.h"
+#include "app/track_controls.h"
 #include "app/spsc_ring.h"
 #include "ts/machine.h"
 
@@ -129,6 +130,10 @@ public:
     void setProgram(int n);    // requests a sound 0-127 (A105)
     void adoptProgram(int n);  // as setProgram, but never sends: a value followed from the snapshot
     void setAnalog(ts::Analog a, uint16_t raw);  // applied at a block start, once booted (A106)
+    void setHostPatchSelection(ts::PatchSelection selection) { hostPatchSelection_ = selection; }
+    void setEffectsMix(int percent) { targetEffectsMix_ = percent; }
+    void setBusLevels(const ts::BusLevels& levels) { targetBusLevels_ = levels; }
+    void setTrackControl(size_t control, uint8_t value);
 
 private:
     explicit Engine(std::unique_ptr<ts::Machine> m);
@@ -141,6 +146,8 @@ private:
     void putFloppy(int i);         // A131: stand-in i into the drive, the one in it back to its slot
     void endRestore();
     void sendSelect(const uint8_t* b, int n);
+    void reapplyTrackControls();
+    void sendPendingTrackControl();
 
     struct MidiByte {
         uint64_t frame;  // machine frame of the block it enters before (A101)
@@ -179,6 +186,21 @@ private:
     // The sound (A105), reset by loadRam as a power cycle.
     MidiParse inParse_, outParse_;
     bool booted_ = false;  // the tracker's boot flag: frames_ reached kBootFrames
+    ts::PatchSelection hostPatchSelection_ = ts::PatchSelection::PanelOrMidi;
+    int targetEffectsMix_ = ts::kFullEffectsMix;
+    int effectsMix_ = ts::kFullEffectsMix;
+    ts::BusLevels busLevels_ = ts::kOriginalBusLevels;
+    ts::BusLevels targetBusLevels_ = ts::kOriginalBusLevels;
+    bool rampBusLevels_ = false;
+    struct TrackOverride {
+        uint8_t value = 0;
+        bool pending = false;
+    };
+    std::array<TrackOverride, kTrackControls.size()> trackOverrides_{};
+    size_t nextTrackControl_ = 0;
+    uint64_t nextTrackFrame_ = 0;
+    bool trackEdited_ = false;
+    bool restoreRunningStatus_ = false;
     // A124: Off, or watching this boot for the question, *NO * held since autoLoadAt_, or done.
     enum class AutoLoad : uint8_t { Off, Watch, Held, Done };
     bool answerAutoLoad_ = false;

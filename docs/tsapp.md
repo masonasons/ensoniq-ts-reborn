@@ -104,7 +104,14 @@ When a project loads, the instance restarts from the project's RAM. Once the boo
 | **Erase memory...** | zeros to the file, then a cold boot (Sound goes to 0) | this instance only; the file is left alone |
 | **Copy to shared memory...** | not shown | asks first, then writes this instance's RAM to the shared file (once booted) |
 
-**The six parameters** (A111): Volume, Data Entry, Pitch Wheel, Mod Wheel and CV Pedal (0 to 1, the position of the control as drawn) and Sound (a whole number, 0 to 127). A drag on a slider or wheel is one host gesture, so the host records automation. The pitch wheel springs back to centre. The Sound parameter follows the sound picked on the panel or by MIDI. With a Sound lane in read mode, the lane overrides panel picks, as automation does in any host.
+**Panel parameters** (A111): Volume, Data Entry, Pitch Wheel, Mod Wheel and CV Pedal (0 to 1, the position of the control as drawn) and Sound (a whole number, 0 to 127). A drag on a slider or wheel is one host gesture, so the host records automation. The pitch wheel springs back to centre. The Sound parameter follows the sound picked on the panel or by MIDI. With a Sound lane in read mode, the lane overrides panel picks, as automation does in any host.
+
+- **Patch Select** holds the corresponding virtual front-panel buttons. Choose **Panel or MIDI** to use the existing controls, **Original** to release both buttons, or **Right**, **Left** or **Both** to hold them. The firmware's Live, Held and track settings decide how the sound changes.
+- **Effects Mix** blends the normal Main output with the signals before the ESP effects processor. At **100%** you hear the native output, including the sound's own dry signal. At **0%** you hear the three Main input paths before the ESP. The ESP keeps running and the Aux output is separate.
+- **Track Level** and **Pan** adjust the active MIDI channel's track. Pan displays a signed value with 0 at the centre. **Attack**, **Release**, **Brightness**, **Timbre** and **Mod Rate** use the firmware's MIDI track controls. A program's modulation assignments determine how strongly each responds.
+- **FX1 Input**, **FX2 Input** and **Dry Input** set the level of each corresponding route into the ESP. **Aux Output** adjusts the separate Aux bus when the host has it enabled. A route has an audible effect where the sound uses it. Each effects algorithm's own edit page is available on the emulated panel.
+- The project keeps the host settings. Older project states get the original sound by default. Track controls at their initial values do not send MIDI overrides when a preset loads. Selection-only presets keep any active host settings and reapply active track overrides once the new sound has loaded.
+
 
 **Data Entry never reaches raw 0** (A110). The slider's bottom is raw 1, because at raw 0 the OS rewrites the selected value and shows SYSTEM ERROR 144. A host lane at 0 is mapped the same way.
 
@@ -185,7 +192,24 @@ Settings > Presets > **Install presets...** (A142-A144) writes a preset file for
   | Audio Unit (`.aupreset`) | - | the same folder |
   | Komplete Kontrol (`.nksf`) | `Documents\Native Instruments\User Content\TS Reborn\` | `~/Documents/Native Instruments/User Content/TS Reborn/` |
 
-  **Choose...** and **Use default** set each folder. Komplete Kontrol presets are written only when Komplete Kontrol is installed, or when you chose their folder. With **Komplete Kontrol previews** on, each gets a 4-second clip played by the emulated TS, which Komplete Kontrol's browser plays; the knob page has Volume, Data Entry, the wheels, the CV pedal and Sound. Komplete Kontrol lists them under User after its next scan.
+  **Choose...** and **Use default** set each folder. Komplete Kontrol presets are written only when Komplete Kontrol is installed, or when you chose their folder. With **Komplete Kontrol previews** on, each gets a 4-second clip played by the emulated TS, which Komplete Kontrol's browser plays; the knob pages are **Performance** (Volume, Patch Select, Effects Mix, Track Level and Pan), **Tone and Envelopes** (Attack, Release, Brightness, Timbre and Mod Rate), and **Signal Routing** (FX1 Input, FX2 Input, Dry Input and Aux Output). Komplete Kontrol lists them under User after its next scan.
+- **Import NKS bank...** (A149) copies a folder of existing TS Reborn NKS presets to the chosen Komplete Kontrol folder.
+  Select a separate source folder, such as the TS Reborn folder of a disk-derived pack. Its subfolders, sound states
+  and preset metadata stay intact. The knob pages are refreshed, and available previews are copied when enabled.
+  Reimporting replaces the matching imported presets. The factory installation, other imported banks and user files
+  are kept. The same operation is available as:
+
+  ```console
+  tsrpresets --import-nks SOURCE --nks DIR
+  ```
+
+  It reads its sound states from the input presets and can run without ROMs. Use separate source and destination folders.
+- **Export current sound...** (A149) is available in the plug-in. Load a disk sound through the plug-in's storage menu,
+  select it on the Sounds or Presets page, then open **Settings > Presets** and save it as an NKS file.
+  The preset includes editable RAM and any floppy or CD data captured by that instance. Open it in a separate
+  instance to keep your current memory when auditioning, since recall loads the saved RAM. This action saves the
+  selected sound; use **Import NKS bank...** to bring in a previously prepared collection.
+
 - **Installing again** replaces only the files installed before (a receipt in each folder lists them), all at once once everything is ready, and puts the old ones back if that fails. Presets you saved in those folders yourself are kept. **Cancel install** stops before anything is replaced. With previews it takes about two minutes (eight emulated TS-10s run at once).
 - **From the command line:** `tsrpresets [--roms <ROM folder>] [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] [--no-previews] [--threads N]` (in the release folder; built as the `TSReborn_Presets` target) writes the same files; `--defaults` uses the folders above. Without `--roms` it uses a `roms` folder beside it or, in the Mac release folder, the ROMs inside the bundles beside it: `./tsrpresets --defaults` there writes the VST3 and AU presets.
 ## Firmware behaviours to know

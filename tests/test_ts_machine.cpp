@@ -194,4 +194,15 @@ TEST(ts_iexp_inputs) {
     m->patchSelect(0, false);
     m->footswitch(3, false);
     CHECK_EQ(m->read8(0x2C0001), 0xF9);  // FSW4 and the right patch select still down
+    m->setHostPatchSelection(PatchSelection::Original);
+    CHECK_EQ(m->read8(0x2C0001), 0xFD);  // FSW4 remains down
+    m->setHostPatchSelection(PatchSelection::Left);
+    CHECK_EQ(m->read8(0x2C0001), 0xF5);
+    m->setHostPatchSelection(PatchSelection::Both);
+    CHECK_EQ(m->read8(0x2C0001), 0xF1);
+    m->patchSelect(0, true);
+    m->setHostPatchSelection(PatchSelection::Right);
+    CHECK_EQ(m->read8(0x2C0001), 0xF9);
+    m->setHostPatchSelection(PatchSelection::PanelOrMidi);
+    CHECK_EQ(m->read8(0x2C0001), 0xF1);  // both physical patch buttons are still held
 }

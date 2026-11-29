@@ -115,9 +115,12 @@ std::string SoundCatalog::name(SoundSlot s) {
     const auto bytes = selectBytes(s);
     engine_->midi(0, bytes.data(), static_cast<int>(bytes.size()));
     renderSeconds(kSelectWait, nullptr, nullptr);
-    const auto snap = engine_->snapshot();
+    return selectedSoundName(engine_->snapshot().panel);
+}
+
+std::string selectedSoundName(const ts::PanelState& panel) {
     for (int r = 0; r < 2; ++r) {
-        std::string sel = selectionText(snap.panel.text[r], ts::kPanelCols, snap.panel.underline[r]);
+        std::string sel = selectionText(panel.text[r], ts::kPanelCols, panel.underline[r]);
         static const std::string kSuffix = " selected";
         if (sel.size() > kSuffix.size() && sel.compare(sel.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0)
             sel.resize(sel.size() - kSuffix.size());

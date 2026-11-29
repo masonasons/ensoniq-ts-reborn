@@ -1230,3 +1230,38 @@ Plan 4's engine and app (TS Reborn). Where a KS-32 Reborn decision is carried ov
 - Evidence: the VST3 class ID `ABCDEF019182FAEB5473726554737262` is the built package's (`moduleinfo.json`). A full `tsrpresets` run on this machine (24 threads, 8 engines) wrote 540 presets per format and 540 previews in 119 s. Tests: `preset_formats` (the .vstpreset header and chunk list, the .nksf chunks NISI, NICA, PLID, PCHK with the .vstpreset inside, the .aupreset state), `preset_export` (three slots into temp folders: names, previews, receipt; a reinstall keeps the user's own file and replaces its own; a cancelled one replaces nothing and leaves no staging). On the Mac (2026-11-26): `au_preset` loads an `.aupreset` from `makeAuPreset` into the built AU through AudioToolbox, as a host does (the bundle registered for the test process only, `kAudioUnitProperty_ClassInfo` with the file's property list, then 600 rendered blocks): the AU shows the preset's name and saves `b000002003c00e`; with `TSR_RELEASE_AU` the release folder's AU does the same on its own ROMs. A `tsrpresets` run with `--vst3` and `--au` on one folder (the Mac's default) wrote 540 of each with separate receipts; `plutil -lint` passes on the `.aupreset`. Without `--roms`, `tsrpresets` uses a `roms` folder beside it or the ROMs inside the release folder's bundles (the Mac's release has them only there).
 - Confidence: High for the files; Komplete Kontrol's browser and a DAW's preset list are for the user to check.
 - Status: Implemented (presets, 2026-11-26).
+
+## A145: Host Patch Select
+- Options: MIDI CC 70 from the host control, two independent toggles, or one choice that can hold either or both IEXP button lines.
+- Choice: one host parameter with Panel or MIDI, Original, Right, Left and Both. In Panel or MIDI, the machine reads its panel buttons as before. Other choices override the two IEXP Patch Select lines. They do not suppress incoming MIDI, write settings, or change the footswitch lines. The firmware still handles Live and Held modes. New parameters use AU version hint 2. A legacy parameter tree supplies the native defaults.
+- Evidence: T9 and the Ensoniq Musician’s Manual, section 8, “Using the Patch Select Buttons.” The IEXP test holds the physical controls and a footswitch while traversing the automation states. Headless app checks cover names, value text, older and newer project states and the NKS map.
+- Confidence: High for routing and recall. Komplete Kontrol keyboard speech for this new build is a user check.
+- Status: Implemented in the host controls branch.
+
+## A146: Host Effects Mix
+- Options: expose the current firmware algorithm’s individual edit pages, bypass the entire instrument, or blend the main ESP output with its incoming OTTO channels.
+- Choice: Main effects blend from 0% (sum of the three pre-ESP channels) to 100% (native output). Keep the ESP running at any mix so delays and reverb can continue internally. Use the original firmware’s Main Volume gain in ESP register 0x7F on the dry signal as well. The Aux bus and the firmware remain unaffected. A percentage point per machine frame gives a short ramp. The default path returns the original output samples.
+- Evidence: T11 documents the pre-ESP inputs and Aux line. A trace of changes to the TS-10 Volume slider found writes to ESP register 0x7F. All 74 effects algorithms gave the same full-scale, 30%, mute and restored gain values. The board test checks dry, native, halfway, attenuation and mute. A VST3 render of JAZZ-RHODES gave about 23 dB of attenuation at 30% Volume for each of the three mix settings tested. The Ensoniq TS-10/TS-12 MIDI SysEx Specification 2.0, sections 3.1.2 and 5.4, documents algorithm-dependent page and slot values. Factory SysEx receive is off in a cold trace. That protocol is a separate path for individual firmware FX controls.
+- Confidence: High for the mix and the default signal path. Komplete Kontrol keyboard speech for this new build is a user check.
+- Status: Implemented in the host controls branch.
+
+## A147: Host track controls
+- Options: use the firmware's track controls, change program data over SysEx, or apply processing after emulation.
+- Choice: queue the seven documented track controllers on the active MIDI channel. Start at native values and send an override when a knob moves. Following recall, wait for the firmware load and resend active non-default overrides. Avoid inserting controls within incoming MIDI messages.
+- Evidence: the Ensoniq TS-10 Musician's Manual, section 5, documents these controllers and the sound assignments they depend on. Automated engine and plug-in tests cover default recall, pan, state persistence and audio-thread allocation. Comparing presets at native defaults produced identical decoded PCM in an isolated VST3 host. The firmware's individual effect edits depend on active editing mode and are outside these track parameters.
+- Confidence: high for transport and the tested audio and recall paths. Host keyboard and speech remain part of manual verification.
+- Status: implemented.
+
+## A148: Host signal paths
+- Options: generic wet/dry controls, an effect algorithm editor or levels for existing emulated signal paths.
+- Choice: expose the existing FX1, FX2 and Dry inputs to the ESP and separate Aux output. Apply short gain ramps and preserve the original path at full levels. The selected program and effect algorithm still determine which paths carry signal.
+- Evidence: test firmware track routing isolated each input on the TS-10. The board test checks attenuation, dry summing and Aux independently. The TS-10 and TS-12 firmware traces identified the same three Main paths and Aux output.
+- Confidence: high for route identity and unity compatibility. Manual host verification remains open.
+- Status: implemented.
+
+## A149: Disk-derived NKS presets
+- Options: bundle disk contents, capture an entire running project for the selected sound, or import an existing NKS bank.
+- Choice: keep the factory catalogue separate. Save a selected disk sound using the existing Project RAM and media state. Import existing TS Reborn banks with their original metadata, state and previews, replacing only the NICA chunk. Use a separate receipt for imports so a factory reinstall and later disk imports preserve earlier work.
+- Evidence: the format and import tests check RIFF boundaries, byte preservation, repeat import and rejection without partial replacement. The opt-in capture check loads a sampled sound through the firmware storage menu, writes NKS and plays it from a fresh plug-in with the source image absent.
+- Confidence: high for state, preset format and verified import. Native dialog and spoken feedback require manual host verification.
+- Status: implemented.

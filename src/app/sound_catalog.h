@@ -33,6 +33,8 @@ std::string slotGroup(SoundSlot s);
 std::string slotPlace(SoundSlot s);
 // The bytes that select it on channel 1, as a panel pick sends them (A105): B0 00 00 20 ll C0 pp.
 std::array<uint8_t, 7> selectBytes(SoundSlot s);
+// The selected sound's name on the play screen, empty when no name is underlined.
+std::string selectedSoundName(const ts::PanelState& panel);
 
 // DECISION A143: an NKS sound type from words in the name (the TS has no type of its own): {type, sub-type}, both
 // empty when no word matches. Also picks the preview's phrase.

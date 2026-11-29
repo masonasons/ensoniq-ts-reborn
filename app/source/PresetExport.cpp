@@ -1,6 +1,8 @@
 #include "PresetExport.h"
+#include "app/track_controls.h"
 
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -193,22 +195,31 @@ juce::String presetUuid(SoundSlot s, const juce::String& name) {
 // DECISION A144: Komplete Kontrol's knob page: the host parameters (A111) by their VST3 ids, as JUCE's wrapper makes
 // them from the parameter ids (VST3ClientExtensions::convertJuceParameterId, Studio One compatible: the default).
 juce::var nksKnobPages() {
-    juce::Array<juce::var> page;
-    const std::pair<const char*, const char*> knobs[] = {{"volume", "Volume"},         {"dataEntry", "Data Entry"},
-                                                         {"modWheel", "Mod Wheel"},     {"pitchWheel", "Pitch Wheel"},
-                                                         {"cvPedal", "CV Pedal"},       {"sound", "Sound"}};
-    bool first = true;
-    for (const auto& [id, name] : knobs) {
-        auto k = obj({{"autoname", false},
-                      {"id", static_cast<juce::int64>(juce::VST3ClientExtensions::convertJuceParameterId(id, true))},
-                      {"name", juce::String(name)},
-                      {"vflag", false}});
-        if (first) k.getDynamicObject()->setProperty("section", "TS-10");
-        first = false;
-        page.add(k);
-    }
+    const auto knob = [](const char* id, const char* name, const char* section = nullptr) {
+        auto result = obj({{"autoname", false},
+                           {"id", static_cast<juce::int64>(juce::VST3ClientExtensions::convertJuceParameterId(id, true))},
+                           {"name", juce::String(name)},
+                           {"vflag", false}});
+        if (section != nullptr) result.getDynamicObject()->setProperty("section", section);
+        return result;
+    };
+    using ens::app::kTrackControls;
+    juce::Array<juce::var> performance;
+    performance.add(knob("volume", "Volume", "PERFORMANCE"));
+    performance.add(knob("patchSelect", "Patch Select"));
+    performance.add(knob("effectsMix", "Effects Mix"));
+    for (size_t i = 0; i < 2; ++i) performance.add(knob(kTrackControls[i].id, kTrackControls[i].name));
+
+    juce::Array<juce::var> tone;
+    for (size_t i = 2; i < kTrackControls.size(); ++i)
+        tone.add(knob(kTrackControls[i].id, kTrackControls[i].name, i == 2 ? "TONE AND ENVELOPES" : nullptr));
+
+    juce::Array<juce::var> effects;
+    for (const auto& control : ens::app::kBusControls)
+        effects.add(knob(control.id, control.name, effects.isEmpty() ? "SIGNAL ROUTING" : nullptr));
+
     juce::Array<juce::var> pages;
-    pages.add(juce::var(page));
+    for (const auto& page : {performance, tone, effects}) pages.add(juce::var(page));
     return obj({{"ni8", juce::var(pages)}});
 }
 
@@ -234,10 +245,15 @@ struct Target {
     juce::File root;
     juce::String extension;
     juce::File stage;
+    bool importing = false;
     juce::StringArray written;  // relative paths
+    std::set<juce::String> kept;
     std::set<juce::String> previous;
     std::map<juce::String, std::set<juce::String>> used;  // folder -> lower-case file names taken this run
-    juce::File receipt() const { return root.getChildFile(".tsreborn-" + extension.substring(1) + "-presets.json"); }
+    juce::File receipt() const {
+        return root.getChildFile(importing ? ".tsreborn-nks-import.json"
+                                          : ".tsreborn-" + extension.substring(1) + "-presets.json");
+    }
     juce::String relative(const juce::File& file) const {
         return file.getRelativePathFrom(root).replaceCharacter('\\', '/');
     }
@@ -295,6 +311,7 @@ struct Target {
     bool writeReceipt() const {
         juce::Array<juce::var> files;
         for (const auto& w : written) files.add(w);
+        for (const auto& w : kept) files.add(w);
         const auto json =
             obj({{"product", kPluginName}, {"formatVersion", kReceiptVersion}, {"files", juce::var(files)}});
         return staged(receipt()).replaceWithText(juce::JSON::toString(json));
@@ -460,6 +477,154 @@ juce::String presetName(SoundSlot slot, const juce::String& soundName) {
     return juce::String(slot.bank()) + "-" + juce::String(slot.position()) + " " + n;
 }
 
+namespace {
+
+juce::MemoryBlock writeNks(const juce::var& nisi, const juce::MemoryBlock& vstPreset) {
+    const auto plid = obj({{"VST.magic", 0},
+                           {"VST3.uid", arr({kVst3Uid[0], kVst3Uid[1], kVst3Uid[2], kVst3Uid[3]})},
+                           {"pluginName", kPluginName},
+                           {"pluginVendor", kVendor}});
+    juce::MemoryOutputStream pchk;
+    pchk.writeInt(1);
+    pchk.write(vstPreset.getData(), vstPreset.getSize());
+
+    juce::MemoryOutputStream body;
+    body.write("NIKS", 4);
+    riffChunk(body, "NISI", nksMsgpack(nisi));
+    riffChunk(body, "NICA", nksMsgpack(nksKnobPages()));
+    riffChunk(body, "PLID", nksMsgpack(plid));
+    riffChunk(body, "PCHK", pchk.getMemoryBlock());
+    juce::MemoryOutputStream o;
+    o.write("RIFF", 4);
+    o.writeInt(static_cast<int>(body.getDataSize()));
+    o.write(body.getData(), body.getDataSize());
+    return o.getMemoryBlock();
+}
+
+// DECISION A149: preserve metadata, state and other chunks exactly. Stream the old RIFF so even
+// a large sampled preset need not be held in memory just to change its knob map.
+bool replaceNksMap(const juce::File& source, const juce::File& destination,
+                   const juce::MemoryBlock& mapping) {
+    juce::FileInputStream in(source);
+    juce::FileOutputStream out(destination);
+    char header[12]{};
+    if (!in.openedOk() || !out.openedOk() || in.read(header, sizeof(header)) != sizeof(header) ||
+        std::memcmp(header, "RIFF", 4) != 0 || std::memcmp(header + 8, "NIKS", 4) != 0 ||
+        static_cast<juce::int64>(juce::ByteOrder::littleEndianInt(header + 4)) + 8 != in.getTotalLength() ||
+        !out.write(header, sizeof(header)))
+        return false;
+
+    bool haveInfo = false, haveMapping = false, havePlugin = false, haveState = false;
+    while (in.getPosition() < in.getTotalLength()) {
+        char chunk[8]{};
+        if (in.read(chunk, sizeof(chunk)) != sizeof(chunk)) return false;
+        const auto size = juce::ByteOrder::littleEndianInt(chunk + 4);
+        const auto padded = static_cast<juce::int64>(size) + (size & 1u);
+        const auto begin = in.getPosition();
+        if (padded > in.getTotalLength() - begin) return false;
+
+        if (std::memcmp(chunk, "NICA", 4) == 0) {
+            if (haveMapping || size < 4 || in.readInt() != 1 || !in.setPosition(begin + padded) ||
+                !out.write(mapping.getData(), mapping.getSize()))
+                return false;
+            haveMapping = true;
+            continue;
+        }
+        if (std::memcmp(chunk, "NISI", 4) == 0) {
+            if (haveInfo || size < 4) return false;
+            haveInfo = true;
+        } else if (std::memcmp(chunk, "PLID", 4) == 0) {
+            if (havePlugin || size < 4) return false;
+            havePlugin = true;
+        } else if (std::memcmp(chunk, "PCHK", 4) == 0) {
+            // NKS component state begins with its own version word and a VST3 preset header.
+            // Recognise TS Reborn by its complete VST3 class ID before changing anything.
+            char vst[40]{};
+            if (haveState || size < 52 || in.readInt() != 1 || in.read(vst, sizeof(vst)) != sizeof(vst) ||
+                std::memcmp(vst, "VST3", 4) != 0 || std::memcmp(vst + 8, kVst3ClassId, 32) != 0 ||
+                !in.setPosition(begin))
+                return false;
+            haveState = true;
+        }
+        if (!out.write(chunk, sizeof(chunk)) || out.writeFromInputStream(in, padded) != padded) return false;
+    }
+    const auto length = out.getPosition() - 8;
+    if (!haveInfo || !haveMapping || !havePlugin || !haveState ||
+        length > std::numeric_limits<uint32_t>::max() || !out.setPosition(4) ||
+        !out.writeInt(static_cast<int>(length)))
+        return false;
+    out.flush();
+    return out.getStatus().wasOk();
+}
+
+bool separateFolders(const juce::File& input, const juce::File& output) {
+    if (input == output || input.isAChildOf(output) || output.isAChildOf(input)) return false;
+    std::error_code ec;
+    const auto from = std::filesystem::weakly_canonical(nativePath(input), ec);
+    if (ec) return false;
+    const auto to = std::filesystem::weakly_canonical(nativePath(output), ec);
+    if (ec) return false;
+    const auto contains = [](const auto& base, const auto& file) {
+        const auto rel = file.lexically_relative(base);
+        return !rel.empty() && !rel.is_absolute() && *rel.begin() != "..";
+    };
+    return !contains(from, to) && !contains(to, from);
+}
+
+void stageImportedNks(const PresetExportOptions& options, Target& target, PresetExportResult& result,
+                      const PresetProgress& progress, const std::atomic<bool>* cancel) {
+    const auto& root = options.nksImportRoot;
+    const auto files = root.findChildFiles(juce::File::findFiles, true, "*.nksf", juce::File::FollowSymlinks::no);
+    juce::MemoryOutputStream map;
+    riffChunk(map, "NICA", nksMsgpack(nksKnobPages()));
+    std::set<juce::String> seen, replacing;
+    const auto stage = [&](const juce::File& source, bool preview) {
+        const auto rel = source.getRelativePathFrom(root).replaceCharacter('\\', '/');
+        const auto destination = target.root.getChildFile(rel);
+        if (source.isSymbolicLink() || !source.isAChildOf(root) || !target.contains(destination) ||
+            !seen.insert(rel.toLowerCase()).second ||
+            (occupied(destination) && target.previous.count(rel) == 0))
+            return false;
+        const auto saved = target.staged(destination);
+        if (!saved.getParentDirectory().createDirectory() ||
+            !(preview ? source.copyFileTo(saved) : replaceNksMap(source, saved, map.getMemoryBlock())))
+            return false;
+        target.written.add(rel);
+        replacing.insert(rel);
+        return true;
+    };
+    for (const auto& file : files) {
+        if (cancel != nullptr && cancel->load()) return;
+        if (!stage(file, false)) {
+            result.errors.add("Cannot import " + file.getFullPathName() +
+                              ". Check that this is a TS Reborn preset and the destination path is free.");
+            return;
+        }
+        ++result.presets;
+        const auto preview = file.getParentDirectory().getChildFile(".previews").getChildFile(file.getFileName() + ".ogg");
+        replacing.insert(preview.getRelativePathFrom(root).replaceCharacter('\\', '/'));
+        if (options.nksPreviews && occupied(preview)) {
+            if (preview.getParentDirectory().isSymbolicLink() || !stage(preview, true)) {
+                result.errors.add("Cannot import preview " + preview.getFullPathName());
+                return;
+            }
+            ++result.previews;
+        }
+        if (progress) progress(result.presets, files.size(), "Importing TS Reborn NKS presets");
+    }
+    // Import again to replace a prior copy of the selected presets. Preserve other imported banks.
+    for (auto i = target.previous.begin(); i != target.previous.end();) {
+        if (replacing.count(*i) != 0) {
+            ++i;
+        } else {
+            target.kept.insert(*i);
+            i = target.previous.erase(i);
+        }
+    }
+}
+
+}  // namespace
+
 juce::MemoryBlock makeNksPreset(SoundSlot slot, const juce::String& name, const juce::MemoryBlock& vstPreset) {
     const auto type = ens::app::soundType(name.toStdString());
     juce::var types = juce::var(juce::Array<juce::var>());
@@ -480,25 +645,18 @@ juce::MemoryBlock makeNksPreset(SoundSlot slot, const juce::String& name, const 
                            {"types", types},
                            {"uuid", presetUuid(slot, name)},
                            {"vendor", kVendor}});
-    const auto plid = obj({{"VST.magic", 0},
-                           {"VST3.uid", arr({kVst3Uid[0], kVst3Uid[1], kVst3Uid[2], kVst3Uid[3]})},
-                           {"pluginName", kPluginName},
-                           {"pluginVendor", kVendor}});
-    juce::MemoryOutputStream pchk;
-    pchk.writeInt(1);
-    pchk.write(vstPreset.getData(), vstPreset.getSize());
+    return writeNks(nisi, vstPreset);
+}
 
-    juce::MemoryOutputStream body;
-    body.write("NIKS", 4);
-    riffChunk(body, "NISI", nksMsgpack(nisi));
-    riffChunk(body, "NICA", nksMsgpack(nksKnobPages()));
-    riffChunk(body, "PLID", nksMsgpack(plid));
-    riffChunk(body, "PCHK", pchk.getMemoryBlock());
-    juce::MemoryOutputStream o;
-    o.write("RIFF", 4);
-    o.writeInt(static_cast<int>(body.getDataSize()));
-    o.write(body.getData(), body.getDataSize());
-    return o.getMemoryBlock();
+juce::MemoryBlock makeCapturedNks(const juce::String& name, const juce::MemoryBlock& state) {
+    const auto type = ens::app::soundType(name.toStdString());
+    const auto types = type.first.empty() ? arr({}) : arr({arr({juce::String(type.first), juce::String(type.second)})});
+    const auto uuid = juce::Uuid().toDashedString();
+    const auto nisi = obj({{"author", ""}, {"bankchain", arr({kPluginName, "Captured Sounds"})},
+                           {"characters", arr({})}, {"comment", "Captured TS Reborn sound"},
+                           {"deviceType", "INST"}, {"name", name}, {"types", types},
+                           {"uuid", uuid}, {"vendor", kVendor}});
+    return writeNks(nisi, makeVstPreset(state));
 }
 
 juce::File defaultVst3PresetFolder() {
@@ -568,6 +726,15 @@ PresetExportResult exportPresets(const ens::ts::RomSet& roms, const PresetExport
     if (options.vst3Root != juce::File()) targets.emplace_back(options.vst3Root, ".vstpreset");
     if (options.auRoot != juce::File()) targets.emplace_back(options.auRoot, ".aupreset");
     if (options.nksRoot != juce::File()) targets.emplace_back(options.nksRoot, ".nksf");
+    const bool importing = options.nksImportRoot != juce::File();
+    if (importing) {
+        if (targets.size() != 1 || options.nksRoot == juce::File() || !options.nksImportRoot.isDirectory() ||
+            !separateFolders(options.nksImportRoot, options.nksRoot)) {
+            result.errors.add("NKS import requires a source folder and a separate NKS-only destination.");
+            return result;
+        }
+        targets.front().importing = true;
+    }
     for (auto& t : targets) {
         if (!t.root.createDirectory()) {
             result.errors.add("Cannot create " + t.root.getFullPathName());
@@ -590,6 +757,35 @@ PresetExportResult exportPresets(const ens::ts::RomSet& roms, const PresetExport
             return result;
         }
         transaction.stages.push_back(t.stage);
+    }
+
+    const auto finish = [&](int total) {
+        if (cancelled()) result.errors.add("Cancelled before replacement.");
+        if (result.errors.isEmpty() && result.presets == 0 && !targets.empty()) result.errors.add("No presets to write.");
+        if (result.errors.isEmpty())
+            for (auto& t : targets)
+                if (!t.writeReceipt()) result.errors.add("Cannot stage the receipt in " + t.root.getFullPathName());
+        if (result.errors.isEmpty())
+            for (const auto& stage : transaction.stages)
+                if (!stage.getChildFile(kCommitMarker).create())
+                    result.errors.add("Cannot prepare the replacement in " + stage.getFullPathName());
+        if (result.errors.isEmpty() && cancelled()) result.errors.add("Cancelled before replacement.");
+        if (result.errors.isEmpty()) {
+            if (progress) progress(total, total, "Putting the files in place");
+            // Once live moves begin, finish or roll back, never leaving a part-replaced folder.
+            for (auto& t : targets)
+                if (!transaction.install(t, result.errors)) {
+                    transaction.rollback(result.errors);
+                    break;
+                }
+        }
+        if (!result.errors.isEmpty()) result.presets = result.previews = 0;
+        return result;
+    };
+
+    if (importing) {
+        stageImportedNks(options, targets.front(), result, progress, cancel);
+        return finish(result.presets);
     }
 
     const auto slots = options.slots.empty() ? ens::app::soundSlots() : options.slots;
@@ -678,25 +874,5 @@ PresetExportResult exportPresets(const ens::ts::RomSet& roms, const PresetExport
             },
             cancel, result.errors);
     }
-    if (cancelled()) result.errors.add("Cancelled before replacement.");
-    if (result.errors.isEmpty() && result.presets == 0 && !targets.empty()) result.errors.add("No presets to write.");
-    if (result.errors.isEmpty())
-        for (auto& t : targets)
-            if (!t.writeReceipt()) result.errors.add("Cannot stage the receipt in " + t.root.getFullPathName());
-    if (result.errors.isEmpty())
-        for (const auto& stage : transaction.stages)
-            if (!stage.getChildFile(kCommitMarker).create())
-                result.errors.add("Cannot prepare the replacement in " + stage.getFullPathName());
-    if (result.errors.isEmpty() && cancelled()) result.errors.add("Cancelled before replacement.");
-    if (result.errors.isEmpty()) {
-        if (progress) progress(total, total, "Putting the files in place");
-        // Once live moves begin, finish or roll back, never leaving a part-replaced folder.
-        for (auto& t : targets)
-            if (!transaction.install(t, result.errors)) {
-                transaction.rollback(result.errors);
-                break;
-            }
-    }
-    if (!result.errors.isEmpty()) result.presets = result.previews = 0;
-    return result;
+    return finish(total);
 }

@@ -200,6 +200,10 @@ TEST(rt_engine_render_does_not_allocate) {
             mod = static_cast<uint16_t>((mod + 0x40) & 0x3FF);
             e->setProgram(b % 10 == 0 ? 9 : 5);
             e->setAnalog(Analog::Volume, static_cast<uint16_t>(0x200 + b));
+            e->setEffectsMix(b % 10 == 0 ? 30 : 0);
+            e->setTrackControl(1, static_cast<uint8_t>(b % 128));
+            e->setBusLevels({50, 25, 75, 100});
+            e->setHostPatchSelection(b % 10 == 0 ? PatchSelection::Both : PatchSelection::PanelOrMidi);
         }
         if (b == 50) e->requestRam();
         e->render(ml, mr, al, ar, kBlock);

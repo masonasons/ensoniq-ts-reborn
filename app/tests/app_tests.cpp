@@ -200,23 +200,50 @@ void processor(const juce::File& dir) {
     CHECK(!p.setMemoryFile(shortFile, err) && err.isNotEmpty() && p.settings().memoryFile() == mem);
 }
 
-// parameters (A111): six host parameters, by ID and name; the defaults are the analogs' rest values.
+// Host parameters, stable IDs and the default settings of a fresh instance.
 void parameters(const juce::File& dir) {
     const auto roms = dir.getChildFile("roms");
     dummyRoms(roms);
     setSettingsDir(dir);
     AppSettings().setRomFolder(roms);
     TsProcessor p;
-    CHECK(p.getParameters().size() == 6);
+    CHECK(p.getParameters().size() == 19);
     const std::pair<const char*, const char*> expect[] = {
         {"volume", "Volume"},      {"dataEntry", "Data Entry"}, {"pitchWheel", "Pitch Wheel"},
-        {"modWheel", "Mod Wheel"}, {"cvPedal", "CV Pedal"},     {"sound", "Sound"}};
+        {"modWheel", "Mod Wheel"}, {"cvPedal", "CV Pedal"},     {"sound", "Sound"},
+        {"patchSelect", "Patch Select"}, {"effectsMix", "Effects Mix"}};
     for (const auto& [id, name] : expect) {
         auto* q = p.params().getParameter(id);
         CHECK(q != nullptr && q->getName(64) == name);
     }
     auto* sound = p.params().getParameter("sound");
     CHECK(sound != nullptr && feq(sound->convertFrom0to1(0.0f), 0.0f) && feq(sound->convertFrom0to1(1.0f), 127.0f));
+    const auto* patch = p.params().getParameter("patchSelect");
+    CHECK(patch != nullptr && patch->getNumSteps() == 5 && feq(patch->getValue(), 0.0f));
+    if (patch != nullptr) {
+        CHECK(patch->getText(0.0f, 64) == "Panel or MIDI");
+        CHECK(patch->getText(0.25f, 64) == "Original");
+        CHECK(patch->getText(0.5f, 64) == "Right");
+        CHECK(patch->getText(0.75f, 64) == "Left");
+        CHECK(patch->getText(1.0f, 64) == "Both");
+    }
+    const auto* fx = p.params().getParameter("effectsMix");
+    CHECK(fx != nullptr && feq(fx->getValue(), 1.0f));
+    if (fx != nullptr) {
+        CHECK(fx->getText(0.0f, 64) == "0%");
+        CHECK(fx->getText(0.5f, 64) == "50%");
+        CHECK(fx->getText(1.0f, 64) == "100%");
+    }
+    for (const auto& control : ens::app::kTrackControls) {
+        const auto* parameter = p.params().getParameter(control.id);
+        CHECK(parameter && parameter->getName(64) == control.name && parameter->getNumSteps() == 128);
+        if (parameter) CHECK(feq(parameter->convertFrom0to1(parameter->getValue()), float(control.normal)));
+    }
+    for (const auto& control : ens::app::kBusControls) {
+        const auto* parameter = p.params().getParameter(control.id);
+        CHECK(parameter && parameter->getText(1.0f, 64) == "100%");
+        if (parameter) CHECK(parameter->getText(0.5f, 64) == "50%" && feq(parameter->getValue(), 1.0f));
+    }
     using ens::ts::Analog;
     const std::pair<Analog, const char*> analogs[] = {{Analog::Volume, "volume"},
                                                       {Analog::DataEntry, "dataEntry"},
@@ -226,6 +253,37 @@ void parameters(const juce::File& dir) {
     for (const auto& [a, id] : analogs)
         CHECK(ens::app::analogRaw(a, *p.params().getRawParameterValue(id)) ==
               ens::ts::kAnalogRest[static_cast<size_t>(a)]);
+}
+
+// A saved project retains new host controls. Older project trees and NKS states have native defaults.
+void hostControlStates(const juce::File& dir) {
+    const auto roms = dir.getChildFile("roms");
+    dummyRoms(roms);
+    setSettingsDir(dir);
+    AppSettings().setRomFolder(roms);
+    TsProcessor p;
+    auto* patch = p.params().getParameter("patchSelect");
+    auto* mix = p.params().getParameter("effectsMix");
+    CHECK(patch && mix);
+    if (!patch || !mix) return;
+    patch->setValueNotifyingHost(0.75f);
+    mix->setValueNotifyingHost(0.31f);
+    juce::MemoryBlock saved;
+    p.getStateInformation(saved);
+    patch->setValueNotifyingHost(0.0f);
+    mix->setValueNotifyingHost(1.0f);
+    p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    CHECK(feq(patch->getValue(), 0.75f) && feq(mix->getValue(), 0.31f));
+
+    juce::XmlElement legacy("TSState");
+    auto* settings = legacy.createNewChildElement("TS");
+    auto* volume = settings->createNewChildElement("PARAM");
+    volume->setAttribute("id", "volume");
+    volume->setAttribute("value", 0.75);
+    juce::AudioProcessor::copyXmlToBinary(legacy, saved);
+    p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    CHECK(feq(patch->getValue(), 0.0f) && feq(mix->getValue(), 1.0f));
+    CHECK(feq(p.params().getParameter("volume")->getValue(), 0.75f));
 }
 
 // The state checks (A117) on the real ROMs, with 10 ms blocks and no tick(), so `sound` has not
@@ -1149,6 +1207,19 @@ void presetFormats() {
     for (size_t at = 12; at + 8 <= nks.getSize();) {
         ids.push_back(juce::String(n + at, 4));
         const auto size = static_cast<size_t>(*reinterpret_cast<const juce::uint32*>(n + at + 4));
+        if (ids.back() == "NICA") {
+            const std::string page(n + at + 12, size - 4);
+            const auto volume = page.find("Volume"), patch = page.find("Patch Select"), mix = page.find("Effects Mix");
+            const auto pan = page.find("Pan");
+            const auto attack = page.find("Attack");
+            const auto fx1 = page.find("FX1 Input");
+            CHECK(volume < patch && patch < mix && mix < pan && pan < attack && attack < fx1 &&
+                  fx1 != std::string::npos);
+            auto ni8 = page.find("ni8");
+            CHECK(ni8 != std::string::npos && uint8_t(page[ni8 + 3]) == 0x93);  // three MessagePack pages
+            CHECK(page.find("Pitch Wheel") == std::string::npos && page.find("Mod Wheel") == std::string::npos &&
+                  page.find("CV Pedal") == std::string::npos);
+        }
         if (ids.back() == "PCHK") CHECK(std::memcmp(n + at + 12, vst.getData(), vst.getSize()) == 0);
         at += 8 + size + (size & 1);
     }
@@ -1219,6 +1290,69 @@ void presetExport(const juce::File& dir) {
     r = exportPresets(roms, o, {}, &cancel);
     CHECK(!r.errors.isEmpty() && fantasia.getLastModificationTime() == before);
     CHECK(o.vst3Root.findChildFiles(juce::File::findDirectories, false, ".tsreborn-install-*").isEmpty());
+}
+
+// A149: replace only NICA. Preserve a captured preset's identity, state and preview,
+// and preserve separate factory or imported banks on a subsequent import.
+juce::MemoryBlock nksChunk(const juce::MemoryBlock& nks, const char* tag) {
+    const auto* bytes = static_cast<const char*>(nks.getData());
+    for (size_t at = 12; at + 8 <= nks.getSize();) {
+        const size_t size = juce::ByteOrder::littleEndianInt(bytes + at + 4);
+        if (size > nks.getSize() - at - 8) return {};
+        if (std::memcmp(bytes + at, tag, 4) == 0) return {bytes + at + 8, size};
+        at += 8 + size + (size & 1);
+    }
+    return {};
+}
+
+void importNks(const juce::File& dir) {
+    const auto source = dir.getChildFile("source");
+    const auto output = dir.getChildFile("output");
+    const auto preset = source.getChildFile("Disk Bank/Flute.nksf");
+    const auto preview = source.getChildFile("Disk Bank/.previews/Flute.nksf.ogg");
+    CHECK(preview.getParentDirectory().createDirectory());
+    const auto state = presetState({2, 1});
+    const auto nks = makeCapturedNks("Flute", state);
+    CHECK(preset.replaceWithData(nks.getData(), nks.getSize()) && preview.replaceWithText("preview bytes"));
+    auto old = nks;
+    auto* data = static_cast<char*>(old.getData());
+    for (size_t at = 12; at + 8 <= old.getSize();) {
+        const auto size = juce::ByteOrder::littleEndianInt(data + at + 4);
+        if (std::memcmp(data + at, "NICA", 4) == 0) {
+            CHECK(size > 5);
+            data[at + 12] = 0;
+            break;
+        }
+        at += 8 + size + (size & 1);
+    }
+    CHECK(preset.replaceWithData(old.getData(), old.getSize()));
+    CHECK(output.createDirectory());
+    const auto own = output.getChildFile("Own preset.nksf");
+    CHECK(own.replaceWithText("keep"));
+    PresetExportOptions o;
+    o.nksRoot = output;
+    o.nksImportRoot = source;
+    auto result = exportPresets({}, o);
+    CHECK(result.errors.isEmpty() && result.presets == 1 && result.previews == 1);
+    const auto imported = output.getChildFile("Disk Bank/Flute.nksf");
+    juce::MemoryBlock bytes;
+    CHECK(imported.loadFileAsData(bytes) && bytes == nks && own.loadFileAsString() == "keep");
+    CHECK(output.getChildFile("Disk Bank/.previews/Flute.nksf.ogg").loadFileAsString() == "preview bytes");
+
+    const auto second = dir.getChildFile("second");
+    CHECK(second.createDirectory());
+    const auto another = second.getChildFile("Brass.nksf");
+    CHECK(another.replaceWithData(nks.getData(), nks.getSize()));
+    o.nksImportRoot = second;
+    result = exportPresets({}, o);
+    CHECK(result.errors.isEmpty() && result.presets == 1 && imported.existsAsFile());
+
+    // A malformed file aborts the transaction and keeps both previously imported banks.
+    CHECK(second.getChildFile("Unreadable.nksf").replaceWithText("not a RIFF file"));
+    result = exportPresets({}, o);
+    CHECK(!result.errors.isEmpty() && imported.existsAsFile() && output.getChildFile("Brass.nksf").existsAsFile());
+    CHECK(!output.getChildFile("Unreadable.nksf").exists() &&
+          output.findChildFiles(juce::File::findDirectories, false, ".tsreborn-install-*").isEmpty());
 }
 
 // panel_chord (A135): BankSet held by its key while Bank 2's key is pressed, then Bank 9 and Soft 6 (a player's way to
@@ -1977,6 +2111,90 @@ void restoreFrom(TsProcessor& b, const juce::MemoryBlock& s) {
     b.setStateInformation(s.getData(), static_cast<int>(s.getSize()));
 }
 
+// A149: a user-provided floppy with a sampled sound in its root directory. Load and
+// play it, export NKS, then restore the NKS component state in a new plug-in without the image.
+void captureDiskNks(const juce::File& dir) {
+    const auto image = juce::SystemStats::getEnvironmentVariable("TSR_CAPTURE_TEST_DISK", {});
+    const auto sound = juce::SystemStats::getEnvironmentVariable("TSR_CAPTURE_TEST_SOUND", {});
+    if (image.isEmpty() || sound.isEmpty()) {
+        std::printf("  skip: TSR_CAPTURE_TEST_DISK and TSR_CAPTURE_TEST_SOUND not set\n");
+        return;
+    }
+    if (!realRoms(dir)) return;
+    using ens::ts::Button;
+    juce::MemoryBlock captured;
+    float nativePeak = 0;
+    {
+        TsProcessor p;
+        if (!p.engine()) return;
+        p.prepareToPlay(48000, 480);
+        juce::String error;
+        CHECK(p.drive().open(juce::File(image), error));
+        runCd(p, kBoot);
+        pressCd(p, Button::Storage);
+        pressCd(p, Button::Storage);
+        if (!until(p, "LOAD FILE=", 3000)) {
+            printRows(p);
+            CHECK(false);
+            return;
+        }
+        pressCd(p, Button::Soft1);
+        for (int i = 0; i < 40 && !shows(p, sound.toRawUTF8()); ++i) pressCd(p, Button::Up);
+        if (!shows(p, sound.toRawUTF8())) {
+            printRows(p);
+            CHECK(false);
+            return;
+        }
+        pressCd(p, Button::Soft3);
+        CHECK(shows(p, "BANKSET=8"));
+        hold(p, Button::Bank0);
+        if (!until(p, "LOAD FILE=", 30000)) {
+            printRows(p);
+            CHECK(false);
+            return;
+        }
+        openS8(p, Button::Bank0);
+        nativePeak = playChord(p);
+        juce::String name;
+        if (!p.capturePresetState(name, captured, error)) {
+            std::printf("  capture error: %s\n", error.toRawUTF8());
+            CHECK(false);
+            return;
+        }
+        CHECK(name == sound && nativePeak > 0.002f);
+        const auto media = mediaOf(xmlOf(captured).get());
+        CHECK(media.media.size() == 1);
+    }
+
+    const auto nks = makeCapturedNks(sound, captured);
+    const auto pchk = nksChunk(nks, "PCHK");
+    constexpr size_t stateOffset = 4 + 48;  // NKS version and VST3 preset header
+    if (pchk.getSize() < stateOffset + captured.getSize()) {
+        CHECK(false);
+        return;
+    }
+    const juce::MemoryBlock stored(static_cast<const uint8_t*>(pchk.getData()) + stateOffset, captured.getSize());
+    CHECK(stored == captured);
+    const auto map = nksChunk(nks, "NICA");
+    if (map.isEmpty()) {
+        CHECK(false);
+        return;
+    }
+    const std::string page(static_cast<const char*>(map.getData()), map.getSize());
+    CHECK(page.find("Patch Select") != std::string::npos && page.find("Attack") != std::string::npos &&
+          page.find("FX2 Input") != std::string::npos);
+    TsProcessor cold;
+    if (!cold.engine()) return;
+    restoreFrom(cold, stored);
+    CHECK(runRestore(cold) > 0 && cold.engine()->snapshot().restoreClean && !cold.engine()->snapshot().diskIn);
+    openS8(cold, Button::Bank0);
+    CHECK(shows(cold, sound.toRawUTF8()));
+    const auto restoredPeak = playChord(cold);
+    CHECK(restoredPeak > 0.002f && std::abs(nativePeak - restoredPeak) < std::max(0.01f, 0.3f * nativePeak));
+    std::printf("  NKS disk capture: %s, loaded peak %.5f, cold recall peak %.5f\n",
+                sound.toRawUTF8(), static_cast<double>(nativePeak), static_cast<double>(restoredPeak));
+}
+
 // project_state_restores_sounds (A129): ED-001's FLUTE 1 into S8-0 and CDR-13's BONGOS 1 into S8-1 by posted presses;
 // the state is saved and both images ejected; a new processor given the state, with no image anywhere, has both
 // sounds back on their bank pages and plays C-E-G from S8-0. A state taken during that restore holds the saved media
@@ -2379,6 +2597,7 @@ int main() {
     memoryFile(dir);
     processor(dir.getChildFile("proc"));
     parameters(dir.getChildFile("params"));
+    hostControlStates(dir.getChildFile("host-controls"));
     const auto a = stateRoundTrip(dir.getChildFile("state"));
     stateDuringBoot(dir.getChildFile("boot"), a);
     stateWithoutRoms(dir.getChildFile("noroms"), a);
@@ -2404,6 +2623,7 @@ int main() {
     presetFormats();
     presetStateSelects(dir.getChildFile("preset-state"));
     presetExport(dir.getChildFile("preset-export"));
+    importNks(dir.getChildFile("nks-import"));
     diskDrive(dir.getChildFile("disk"));
     cdDrive(dir.getChildFile("cd"));
     cdDriveLoads(dir.getChildFile("cd-loads"));
@@ -2412,6 +2632,7 @@ int main() {
     mediaStateDuringRestore(dir.getChildFile("media-during"));
     mediaStateBadBlobs(dir.getChildFile("media-bad"));
     standaloneHasNoMedia(dir.getChildFile("media-standalone"));
+    captureDiskNks(dir.getChildFile("nks-capture"));
     const auto media = mediaStateRoundTrip(dir.getChildFile("media-round-trip"));
     mediaStateKeepsUnrestored(dir.getChildFile("media-keep"), media);
     mediaStateTwiceWithoutTick(dir.getChildFile("media-twice"), media);

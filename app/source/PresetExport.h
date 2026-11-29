@@ -28,6 +28,9 @@ struct PresetExportOptions {
     juce::File vst3Root;     // .vstpreset files (empty: none)
     juce::File auRoot;       // .aupreset files (empty: none)
     juce::File nksRoot;      // .nksf files (empty: none)
+    // Import an existing TS Reborn NKS collection instead of generating the factory catalog.
+    // Only the NKS destination is used. Both directories must be distinct and separate.
+    juce::File nksImportRoot;
     bool nksPreviews = true;  // an Ogg preview per .nksf
     int threads = 0;         // engines run at once; 0: the processor count less one, at most 8
     // The checks: only these slots (empty: all 540, ens::app::soundSlots()).
@@ -59,5 +62,7 @@ juce::MemoryBlock presetState(ens::app::SoundSlot slot);
 juce::MemoryBlock makeVstPreset(const juce::MemoryBlock& componentState);
 juce::String makeAuPreset(const juce::MemoryBlock& state, const juce::String& name);
 juce::MemoryBlock makeNksPreset(ens::app::SoundSlot slot, const juce::String& name, const juce::MemoryBlock& vstPreset);
+// The selected sound of a running plug-in, including its RAM and captured media.
+juce::MemoryBlock makeCapturedNks(const juce::String& name, const juce::MemoryBlock& state);
 // The name a preset is shown and saved under: "<bank>-<position> <NAME>", e.g. "2-1 FANTASIA".
 juce::String presetName(ens::app::SoundSlot slot, const juce::String& soundName);

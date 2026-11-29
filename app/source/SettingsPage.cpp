@@ -196,10 +196,14 @@ SettingsPage::SettingsPage(TsProcessor& p)
                 "Record a few seconds of each sound for Komplete Kontrol's browser. Takes about two minutes more.", 7);
     install_.setButtonText(dots("Install presets"));
     cancelInstall_.setButtonText("Cancel install");
+    importNks_.setButtonText(dots("Import NKS bank"));
+    captureNks_.setButtonText(dots("Export current sound"));
     tsr::titled(install_, "Install presets",
                 "Writes a preset file for each of the 540 sounds, named by the TS itself, after asking.", 8);
     tsr::titled(cancelInstall_, "Cancel install", "Stops the install before any file is replaced.", 9);
-    tsr::titled(presetStatus_, "Presets status", "Where the presets go, the install's progress and its result.", 10);
+    tsr::titled(importNks_, "Import NKS bank", "Copy a TS Reborn preset bank with the updated knob pages.", 10);
+    tsr::titled(captureNks_, "Export current sound", "Save the selected sound and its captured disk data as NKS.", 11);
+    tsr::titled(presetStatus_, "Presets status", "Where the presets go, the install's progress and its result.", 12);
     previews_.setToggleState(prefs_.presetPreviews(), juce::dontSendNotification);
     previews_.onClick = [this] { prefs_.setPresetPreviews(previews_.getToggleState()); };
     vst3Choose_.onClick = [this] { choosePresetFolder("vst3"); };
@@ -214,12 +218,15 @@ SettingsPage::SettingsPage(TsProcessor& p)
     };
     install_.onClick = [this] { confirmInstallPresets(); };
     cancelInstall_.onClick = [this] { cancelInstall = true; };
+    importNks_.onClick = [this] { chooseNksSource(); };
+    captureNks_.onClick = [this] { saveCurrentNks(); };
     cancelInstall_.setEnabled(false);
     for (auto* c : std::initializer_list<juce::Component*>{&vst3Label_, &nksLabel_, &presetStatusLabel_, &vst3Folder_,
                                                            &nksFolder_, &presetStatus_, &vst3Choose_, &vst3Default_,
                                                            &nksChoose_, &nksDefault_, &previews_, &install_,
-                                                           &cancelInstall_})
+                                                           &cancelInstall_, &importNks_, &captureNks_})
         presetsSection_.addAndMakeVisible(c);
+    captureNks_.setVisible(proc_.memoryMode() == MemoryMode::Project);
     previews_.setColour(juce::ToggleButton::textColourId, kBody);
     presetFoldersText();
     presetStatus_.refreshText("Install presets writes a preset file for each sound, for your DAW's preset browser and "
@@ -229,7 +236,7 @@ SettingsPage::SettingsPage(TsProcessor& p)
                     &nksFolder_, &presetStatus_})
         styleText(*t);
     for (auto* b : {&chooseRoms_, &changeMem_, &copy_, &assign_, &clearKey_, &resetKeys_, &vst3Choose_, &vst3Default_,
-                    &nksChoose_, &nksDefault_, &install_, &cancelInstall_})
+                    &nksChoose_, &nksDefault_, &install_, &cancelInstall_, &importNks_, &captureNks_})
         styleButton(*b, kButton, kText, kButtonEdge);
 
     keys_ = KeyMap::load(prefs_.keyMap());
@@ -248,11 +255,13 @@ class SettingsPage::Installer : public juce::Thread {
 public:
     Installer(SettingsPage& page, juce::File roms, PresetExportOptions options)
         : Thread("TS Reborn presets"), page_(&page), roms_(std::move(roms)), options_(std::move(options)) {}
+    bool importingNks() const { return options_.nksImportRoot != juce::File(); }
     void run() override {
         PresetExportResult result;
         ens::ts::RomSet set;
         bool good = true;
-        for (const auto& s : checkRomFolder(roms_, &set)) good = good && s.state == RomFileStatus::Found;
+        if (!importingNks())
+            for (const auto& s : checkRomFolder(roms_, &set)) good = good && s.state == RomFileStatus::Found;
         if (!good) {
             result.errors.add("The ROM folder does not hold the six ROM files.");
         } else {
@@ -476,6 +485,13 @@ int SettingsPage::layout() {
         install_.setBounds(line.removeFromLeft(150));
         line.removeFromLeft(10);
         cancelInstall_.setBounds(line.removeFromLeft(130));
+        r.removeFromTop(kInner);
+    }
+    {
+        auto line = r.removeFromTop(kRow).withTrimmedLeft(kLabelW);
+        importNks_.setBounds(line.removeFromLeft(165));
+        line.removeFromLeft(10);
+        captureNks_.setBounds(line.removeFromLeft(180));
         r.removeFromTop(kInner);
     }
     row(r, presetStatusLabel_, presetStatus_, 96);
@@ -723,24 +739,97 @@ void SettingsPage::confirmInstallPresets() {
             "Write a preset for each of the TS's 540 sounds, named by the TS itself from your ROMs?\n\n" + where +
                 "\n\nPresets installed here before are replaced; presets you saved there yourself are kept. It takes "
                 "about " + juce::String(o.nksRoot != juce::File() && o.nksPreviews ? "two minutes" : "a minute") + ".",
-            "Install", [this, o] {
-                cancelInstall = false;
-                install_.setEnabled(false);
-                cancelInstall_.setEnabled(true);
-                presetStatus_.refreshText("Starting the TS...");
-                presetStatus_.grabKeyboardFocus();  // the progress is read where it is written
-                installer_ = std::make_unique<Installer>(*this, proc_.romFolder(), o);
-                installer_->startThread();
-            });
+            "Install", [this, o] { startPresetInstall(o); });
+}
+
+void SettingsPage::chooseNksSource() {
+    if (installer_ != nullptr) return;
+    const auto destination = presetOptions().nksRoot;
+    if (destination == juce::File()) {
+        presetStatus_.refreshText("Choose a Komplete Kontrol preset folder first.");
+        presetStatus_.grabKeyboardFocus();
+        return;
+    }
+    chooser_ = std::make_unique<juce::FileChooser>("Choose the TS Reborn NKS bank");
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [this, destination](const juce::FileChooser& fc) {
+        const auto source = fc.getResult();
+        if (source == juce::File()) {
+            importNks_.grabKeyboardFocus();
+            return;
+        }
+        PresetExportOptions o;
+        o.nksRoot = destination;
+        o.nksImportRoot = source;
+        o.nksPreviews = previews_.getToggleState();
+        confirm(this, "Import NKS bank",
+                "Copy TS Reborn presets from " + source.getFullPathName() + " to " + destination.getFullPathName() +
+                    "?\n\nEarlier imports of these files are replaced. Factory presets and "
+                    "other files are kept.",
+                "Import", [this, o] { startPresetInstall(o); });
+    });
+}
+
+void SettingsPage::saveCurrentNks() {
+    juce::String name, error;
+    juce::MemoryBlock state;
+    if (!proc_.capturePresetState(name, state, error)) {
+        presetStatus_.refreshText(error);
+        presetStatus_.grabKeyboardFocus();
+        return;
+    }
+    const auto destination = presetOptions().nksRoot;
+    const auto folder = destination.isDirectory() ? destination
+        : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    const auto initial = folder.getChildFile(juce::File::createLegalFileName(name) + ".nksf");
+    chooser_ = std::make_unique<juce::FileChooser>("Save TS Reborn sound as NKS", initial, "*.nksf");
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                              juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this, captured = std::move(state)](const juce::FileChooser& fc) {
+        const auto file = fc.getResult();
+        if (file == juce::File()) {
+            captureNks_.grabKeyboardFocus();
+            return;
+        }
+        auto text = juce::String("Choose an ordinary file with the .nksf extension.");
+        if (!file.isSymbolicLink() && file.hasFileExtension("nksf")) {
+            const auto data = makeCapturedNks(file.getFileNameWithoutExtension(), captured);
+            text = file.replaceWithData(data.getData(), data.getSize())
+                       ? "Saved " + file.getFileName() + "."
+                       : "Could not save " + file.getFullPathName() + ".";
+        }
+        presetStatus_.refreshText(text);
+        presetStatus_.setCaretPosition(0);
+        presetStatus_.grabKeyboardFocus();
+    });
+}
+
+void SettingsPage::startPresetInstall(const PresetExportOptions& options) {
+    if (installer_ != nullptr) return;
+    cancelInstall = false;
+    install_.setEnabled(false);
+    importNks_.setEnabled(false);
+    captureNks_.setEnabled(false);
+    cancelInstall_.setEnabled(true);
+    presetStatus_.refreshText(options.nksImportRoot == juce::File() ? "Starting the TS..." : "Starting NKS import...");
+    presetStatus_.grabKeyboardFocus();
+    installer_ = std::make_unique<Installer>(*this, proc_.romFolder(), options);
+    installer_->startThread();
 }
 
 void SettingsPage::installFinished(const PresetExportResult& r) {
+    const bool importing = installer_ != nullptr && installer_->importingNks();
     if (installer_ != nullptr) installer_->stopThread(10000);
     installer_.reset();
     install_.setEnabled(true);
+    importNks_.setEnabled(true);
+    captureNks_.setEnabled(true);
     cancelInstall_.setEnabled(false);
     juce::String text;
-    if (r.errors.isEmpty()) {
+    if (r.errors.isEmpty() && importing) {
+        text << "Imported " << r.presets << " Komplete Kontrol presets and " << r.previews
+             << " previews. Rescan the user library to find them.";
+    } else if (r.errors.isEmpty()) {
         const auto o = presetOptions();
         text << "Installed " << r.presets << " presets";
         if (o.nksRoot != juce::File()) text << " for the DAW and Komplete Kontrol" << (r.previews > 0 ? ", with " +

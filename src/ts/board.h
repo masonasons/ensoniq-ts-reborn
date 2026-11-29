@@ -2,6 +2,7 @@
 // TS-10 board: the OTTO, the ESP and the ESP delay DRAM (64K x 16), wired as DECISION T11.
 // No file I/O, no OS calls; route() does not allocate.
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -13,6 +14,9 @@ namespace ens::ts {
 
 constexpr int kEspSlotsPerFrame = 103;  // T11
 constexpr uint32_t kEspDramWords = 65536;
+constexpr int kFullEffectsMix = 100;
+using BusLevels = std::array<uint8_t, 4>;
+inline constexpr BusLevels kOriginalBusLevels{100, 100, 100, 100};
 
 struct Audio {
     int16_t mainL, mainR, auxL, auxR;
@@ -29,7 +33,8 @@ public:
     void clearDram() { std::fill(dram_.begin(), dram_.end(), uint16_t{0}); }  // power off: no battery
 
     // One frame of routing; espSlots = 0 while the ESP is halted.
-    Audio route(const OttoFrame& f, int espSlots);
+    Audio route(const OttoFrame& f, int espSlots, int effectsMix = kFullEffectsMix,
+                const BusLevels& levels = kOriginalBusLevels);
 
     // EspBus: word addresses wrap at 64K words; I/O space reads 0 and ignores writes.
     uint16_t read(bool io, uint32_t a) override { return io ? 0 : dram_[a & (kEspDramWords - 1)]; }

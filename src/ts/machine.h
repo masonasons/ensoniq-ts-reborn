@@ -33,6 +33,8 @@ struct BusEvent {
 };
 
 // The analog mux inputs (U69 Y0-Y7 without the unconnected Y1); resting values in kAnalogRest (T8).
+enum class PatchSelection : uint8_t { PanelOrMidi, Original, Right, Left, Both };
+
 enum class Analog : uint8_t { PitchWheel, ModWheel, Volume, CvPedal, DataEntry, Battery, Reference };
 constexpr int kAnalogCount = 7;
 // DECISION T8: the raw 10-bit value each input holds from power-on, in Analog order (docs/ts-hardware-interface.md,
@@ -56,7 +58,8 @@ public:
                                            bool scsi = false);
     Machine(const Machine&) = delete;  // cpu_ holds a Bus& to *this
     Machine& operator=(const Machine&) = delete;
-    void runFrame(Audio& out);                              // one OTTO frame (ACTV + 1 slots)
+    void runFrame(Audio& out, int effectsMix = kFullEffectsMix,
+                  const BusLevels& levels = kOriginalBusLevels);  // one OTTO frame (ACTV + 1 slots)
     uint64_t cycles() const { return cpu_.totalCycles(); }  // CPU clocks since the machine was created (T1)
     uint16_t peek16(uint32_t addr) const;                   // memory only (devices read 0), no side effects
     // DECISION T13: the battery RAM, raw: OSRAM (256 KB) then SEQEXP (256 KB), each in CPU address order;
@@ -91,6 +94,7 @@ public:
     // side 0 = left, 1 = right patch select button. Read by the OS on its next IEXP poll.
     void footswitch(int n, bool down);
     void patchSelect(int side, bool down);
+    void setHostPatchSelection(PatchSelection selection) { hostPatchSelection_ = selection; }
     // The floppy drive (T23): the disk goes in at once (between frames), the one taken out is returned (nullptr
     // when the drive was empty); nullptr ejects. Never allocates. The OS sees a disk change on IP1.
     std::unique_ptr<Disk> insertDisk(std::unique_ptr<Disk> d);
@@ -166,6 +170,7 @@ private:
     bool sqx70_ = false;   // SEQEXP fitted (T13)
     std::array<uint16_t, 8> mux_{};  // the POT multiplexer's inputs by select (DUART OP2..OP0), T8
     uint8_t iexpDown_ = 0;           // IEXP D0-D3 held low (pressed), T9
+    PatchSelection hostPatchSelection_ = PatchSelection::PanelOrMidi;
     int ottoLevel_ = 1, duartLevel_ = 3;
     int carry_ = 0;  // CPU cycles run past the end of the last slot
     uint32_t duartAcc_ = 0;

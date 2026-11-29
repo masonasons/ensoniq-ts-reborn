@@ -3,6 +3,10 @@
 //
 //   tsrpresets [--roms <ROM folder>] [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] [--no-previews] [--threads N]
 //
+//   tsrpresets --import-nks SOURCE --nks DIR [--no-previews]
+//
+// Import a TS Reborn NKS collection without needing ROMs. For example, SOURCE can be the
+// TS Reborn directory of a disk-derived preset pack. Existing states and previews are copied.
 // --defaults writes to the standard folders: VST3, AU on the Mac, and Komplete Kontrol's when it is installed.
 // Without --roms the ROMs beside the program are used: a `roms` folder, or the ones inside the release folder's
 // bundles (the Mac's release has them only there, A126).
@@ -44,15 +48,23 @@ int main(int argc, char** argv) {
         else if (a == "--vst3") vst3 = juce::File::getCurrentWorkingDirectory().getChildFile(value());
         else if (a == "--au") au = juce::File::getCurrentWorkingDirectory().getChildFile(value());
         else if (a == "--nks") nks = juce::File::getCurrentWorkingDirectory().getChildFile(value());
+        else if (a == "--import-nks")
+            options.nksImportRoot = juce::File::getCurrentWorkingDirectory().getChildFile(value());
         else if (a == "--defaults") defaults = true;
         else if (a == "--no-previews") options.nksPreviews = false;
         else if (a == "--threads") options.threads = value().getIntValue();
         else {
             std::fprintf(stderr,
                          "usage: tsrpresets [--roms <ROM folder>] [--vst3 DIR] [--au DIR] [--nks DIR] [--defaults] "
-                         "[--no-previews] [--threads N]\n");
+                         "[--no-previews] [--threads N]\n"
+                         "       tsrpresets --import-nks SOURCE --nks DIR [--no-previews]\n");
             return 2;
         }
+    }
+    const bool importing = options.nksImportRoot != juce::File();
+    if (importing && (nks == juce::File() || vst3 != juce::File() || au != juce::File() || defaults)) {
+        std::fprintf(stderr, "--import-nks requires a separate --nks destination\n");
+        return 2;
     }
     if (defaults) {
         if (vst3 == juce::File()) vst3 = defaultVst3PresetFolder();
@@ -63,18 +75,20 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "no destination: give --vst3, --au, --nks or --defaults\n");
         return 2;
     }
-    if (roms == juce::File()) roms = romsBesideProgram();
-    if (roms == juce::File()) {
-        std::fprintf(stderr, "no ROMs beside the program: give --roms <ROM folder>\n");
-        return 2;
-    }
     ens::ts::RomSet set;
-    for (const auto& s : checkRomFolder(roms, &set))
-        if (s.state != RomFileStatus::Found) {
-            std::fprintf(stderr, "ROM %s: %s\n", s.file.toRawUTF8(),
-                         s.state == RomFileStatus::Missing ? "missing" : "wrong size");
-            return 1;
+    if (!importing) {
+        if (roms == juce::File()) roms = romsBesideProgram();
+        if (roms == juce::File()) {
+            std::fprintf(stderr, "no ROMs beside the program: give --roms <ROM folder>\n");
+            return 2;
         }
+        for (const auto& s : checkRomFolder(roms, &set))
+            if (s.state != RomFileStatus::Found) {
+                std::fprintf(stderr, "ROM %s: %s\n", s.file.toRawUTF8(),
+                             s.state == RomFileStatus::Missing ? "missing" : "wrong size");
+                return 1;
+            }
+    }
     options.vst3Root = vst3;
     options.auRoot = au;
     options.nksRoot = nks;

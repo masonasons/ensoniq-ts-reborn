@@ -100,6 +100,8 @@ public:
     // (A129).
     void getStateInformation(juce::MemoryBlock& dest) override;
     void setStateInformation(const void* data, int size) override;
+    // A149: the sound currently playing in this plug-in, with its Project RAM and media.
+    bool capturePresetState(juce::String& name, juce::MemoryBlock& dest, juce::String& error);
 
 private:
     // Keep: the running RAM once booted, else the start image. File: the memory file. Start: the start image.
@@ -109,6 +111,7 @@ private:
     bool restart(Ram ram, bool fromState = false);
     void finishRestore(bool clean);  // A129: the restore has ended: the stand-ins into the record, restored_ dropped
     void unserve();        // A129: the CD drive stops serving the stand-in CDs (before restored_ changes)
+    void writeState(juce::MemoryBlock& dest, const ens::app::Snapshot& snap);  // stateMu_ held
     std::vector<uint8_t> ram();  // the RAM a state or a copy saves (A117); empty when there is none
     std::vector<uint8_t> select(const ens::app::Snapshot& snap) const;  // the select a state saves
     int soundNow() const;  // `sound` 0-127; NaN reads as 0
@@ -146,6 +149,10 @@ private:
     juce::AudioProcessorValueTreeState params_;
     std::atomic<float>* analogRaw_[5] = {};  // kAnalogParams' order (Processor.cpp)
     std::atomic<float>* sound_ = nullptr;
+    std::atomic<float>* patchSelection_ = nullptr;
+    std::atomic<float>* effectsMix_ = nullptr;
+    std::array<std::atomic<float>*, ens::app::kTrackControls.size()> trackControls_{};
+    std::array<std::atomic<float>*, ens::app::kBusControls.size()> busLevels_{};
     std::atomic<uint32_t> engineGen_{0};
     DiskDrive drive_{*this};
     // DECISION A129: record_ is changed on the message thread under mediaMu_, so a host may save from any thread.

@@ -7,6 +7,7 @@
 #include "PanelEditor.h"
 #include "RomFolder.h"
 #include "app/analog_map.h"
+#include "app/sound_catalog.h"
 
 namespace {
 
@@ -33,6 +34,8 @@ juce::String memoryTargetProblem(const juce::File& file, const juce::File& roms)
     return {};
 }
 
+using ens::app::kBusControls;
+using ens::app::kTrackControls;
 using ens::ts::Analog;
 struct AnalogParam {
     const char* id;
@@ -139,6 +142,33 @@ juce::AudioProcessorValueTreeState::ParameterLayout TsProcessor::layout() {
             juce::ParameterID(a.id, 1), a.name, juce::NormalisableRange<float>(0.0f, 1.0f),
             ens::app::analogPosition(a.analog, ens::ts::kAnalogRest[static_cast<size_t>(a.analog)])));
     l.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID("sound", 1), "Sound", 0, 127, 0));
+    // New AU parameters have a later version hint so the older automation order is preserved.
+    l.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID("patchSelect", 2), "Patch Select",
+        juce::StringArray{"Panel or MIDI", "Original", "Right", "Left", "Both"}, 0));
+    l.add(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("effectsMix", 2), "Effects Mix", 0, ens::ts::kFullEffectsMix, ens::ts::kFullEffectsMix,
+        juce::AudioParameterIntAttributes()
+            .withStringFromValueFunction([](int percent, int) { return juce::String(percent) + "%"; })
+            .withValueFromStringFunction([](const juce::String& text) { return text.getIntValue(); })));
+    for (const auto& control : kTrackControls) {
+        auto attributes = juce::AudioParameterIntAttributes();
+        if (control.centered) {
+            attributes = attributes.withStringFromValueFunction([](int value, int) {
+                const int offset = value - 64;
+                return offset > 0 ? "+" + juce::String(offset) : juce::String(offset);
+            }).withValueFromStringFunction([](const juce::String& text) { return text.getIntValue() + 64; });
+        }
+        l.add(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID(control.id, 3), control.name, 0, 127, control.normal, attributes));
+    }
+    for (const auto& control : kBusControls) {
+        l.add(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID(control.id, 3), control.name, 0, 100, 100,
+            juce::AudioParameterIntAttributes()
+                .withStringFromValueFunction([](int value, int) { return juce::String(value) + "%"; })
+                .withValueFromStringFunction([](const juce::String& text) { return text.getIntValue(); })));
+    }
     return l;
 }
 
@@ -152,6 +182,12 @@ TsProcessor::TsProcessor(MemoryMode mode)
     for (size_t i = 0; i < std::size(kAnalogParams); ++i)
         analogRaw_[i] = params_.getRawParameterValue(kAnalogParams[i].id);
     sound_ = params_.getRawParameterValue("sound");
+    patchSelection_ = params_.getRawParameterValue("patchSelect");
+    effectsMix_ = params_.getRawParameterValue("effectsMix");
+    for (size_t i = 0; i < kTrackControls.size(); ++i)
+        trackControls_[i] = params_.getRawParameterValue(kTrackControls[i].id);
+    for (size_t i = 0; i < kBusControls.size(); ++i)
+        busLevels_[i] = params_.getRawParameterValue(kBusControls[i].id);
     // No compiled-in default. DECISION A125: the stored folder, "roms" beside the program (the release
     // folder's layout, stored so the other format finds it), or the VST3 package's own ROMs (not stored);
     // with none, the first start opens with no ROMs.
@@ -442,6 +478,26 @@ void TsProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffe
     for (size_t i = 0; i < std::size(kAnalogParams); ++i)
         engine_->setAnalog(kAnalogParams[i].analog,
                            ens::app::analogRaw(kAnalogParams[i].analog, analogRaw_[i]->load()));
+    // DECISION A145/A146: a state from an older or incompatible host may contain non-finite values.
+    const float patch = patchSelection_->load(std::memory_order_relaxed);
+    const auto lastPatch = static_cast<float>(ens::ts::PatchSelection::Both);
+    engine_->setHostPatchSelection(static_cast<ens::ts::PatchSelection>(
+        std::isfinite(patch) ? std::clamp(patch, 0.0f, lastPatch) : 0.0f));
+    const float mix = effectsMix_->load(std::memory_order_relaxed);
+    constexpr int fullMix = ens::ts::kFullEffectsMix;
+    engine_->setEffectsMix(std::isfinite(mix) ? static_cast<int>(std::clamp(mix, 0.0f, float(fullMix))) : fullMix);
+    for (size_t i = 0; i < kTrackControls.size(); ++i) {
+        const float value = trackControls_[i]->load(std::memory_order_relaxed);
+        const auto setting = std::isfinite(value) ? static_cast<uint8_t>(std::clamp(value, 0.0f, 127.0f))
+                                                 : kTrackControls[i].normal;
+        engine_->setTrackControl(i, setting);
+    }
+    auto levels = ens::ts::kOriginalBusLevels;
+    for (size_t i = 0; i < levels.size(); ++i) {
+        const float value = busLevels_[i]->load(std::memory_order_relaxed);
+        if (std::isfinite(value)) levels[i] = static_cast<uint8_t>(std::clamp(value, 0.0f, 100.0f));
+    }
+    engine_->setBusLevels(levels);
     // DECISION A111 (as KS-32 A18): a `sound` that tick() just followed (it holds the marker) is adopted,
     // not sent. Since tick() starts no follow while a marker waits, any other value is one already
     // requested or adopted (setProgram sends nothing) or a host request (sent). Remaining case: a panel
@@ -515,10 +571,37 @@ std::vector<uint8_t> TsProcessor::ram() {
 // memory is the file. It takes the state mutex on every thread: a bounded wait behind a concurrent save
 // or restart. processBlock itself never takes it.
 void TsProcessor::getStateInformation(juce::MemoryBlock& dest) {
+    const std::lock_guard<std::mutex> lock(stateMu_);
+    writeState(dest, engine_ ? engine_->snapshot() : ens::app::Snapshot{});
+}
+
+bool TsProcessor::capturePresetState(juce::String& name, juce::MemoryBlock& dest, juce::String& error) {
+    const std::lock_guard<std::mutex> lock(stateMu_);
+    const auto snap = engine_ ? engine_->snapshot() : ens::app::Snapshot{};
+    if (mode_ != MemoryMode::Project || !snap.booted || snap.restoring || restoreWanted_) {
+        error = "Wait for the TS Reborn plug-in to finish loading the sound.";
+        return false;
+    }
+    if (name = ens::app::selectedSoundName(snap.panel); name.isEmpty() || snap.selectLen == 0) {
+        error = "Select the sound on the Sounds or Presets page first.";
+        return false;
+    }
+    {
+        const std::lock_guard<std::mutex> mediaLock(mediaMu_);
+        // A sampled BankSet needs sectors to bring its waves back after a cold start.
+        if (snap.selectLen == 7 && snap.select[4] >= 8 && record_.media().empty()) {
+            error = "The sample source has not been captured. Load the sound from its disk in this instance.";
+            return false;
+        }
+    }
+    writeState(dest, snap);
+    return true;
+}
+
+void TsProcessor::writeState(juce::MemoryBlock& dest, const ens::app::Snapshot& snap) {
     juce::XmlElement xml("TSState");
     xml.setAttribute("version", 1);
-    const std::lock_guard<std::mutex> lock(stateMu_);
-    const auto sel = select(engine_ ? engine_->snapshot() : ens::app::Snapshot{});
+    const auto sel = select(snap);
     if (!sel.empty())
         xml.setAttribute("select", juce::String::toHexString(sel.data(), static_cast<int>(sel.size()), 0));
     if (auto tree = params_.copyState().createXml()) xml.addChildElement(tree.release());
@@ -563,7 +646,22 @@ void TsProcessor::setStateInformation(const void* data, int size) {
         }
         sound.setProperty("value", static_cast<float>(b[n - 1]), nullptr);
     }
-    if (tree.isValid()) params_.replaceState(tree);
+    if (tree.isValid()) {
+        // DECISION A145/A146: an older state loads with the native panel and effects behaviour.
+        const auto supplyDefault = [&](const char* id) {
+            if (tree.getChildWithProperty("id", id).isValid()) return;
+            auto* parameter = params_.getParameter(id);
+            auto value = juce::ValueTree("PARAM");
+            value.setProperty("id", id, nullptr);
+            value.setProperty("value", parameter->convertFrom0to1(parameter->getDefaultValue()), nullptr);
+            tree.appendChild(value, nullptr);
+        };
+        supplyDefault("patchSelect");
+        supplyDefault("effectsMix");
+        for (const auto& control : kTrackControls) supplyDefault(control.id);
+        for (const auto& control : kBusControls) supplyDefault(control.id);
+        params_.replaceState(tree);
+    }
 
     std::vector<uint8_t> img;
     if (const auto* r = xml->getChildByName("RAM");

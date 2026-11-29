@@ -405,6 +405,48 @@ TEST(engine_select_now_changes_bank_at_same_program) {
     CHECK(startsWith(rowText(s.panel, 0), "R3-2") && s.programsSent == sent + 1);
 }
 
+TEST(engine_track_pan_and_factory_recall) {
+    auto e = bootedEngine();
+    if (!e) return;
+    constexpr size_t pan = 1;
+    static_assert(app::kTrackControls[pan].midiCC == 10);
+    const uint8_t select[] = {0xB0, 0, 0, 32, 2, 0xC0, 0};  // R2-0 BABY-GRAND
+    e->selectNow(select, 7);
+    renderMs(*e, 500);
+    const auto hear = [&] {
+        const uint8_t on[] = {0x90, 60, 100};
+        const uint8_t off[] = {0x80, 60, 0};
+        float ml[kBlock], mr[kBlock], al[kBlock], ar[kBlock];
+        std::array<double, 2> sum{};
+        e->midi(0, on, 3);
+        for (int i = 0; i < 30; ++i) {
+            e->render(ml, mr, al, ar, kBlock);
+            for (int s = 0; s < kBlock; ++s) {
+                sum[0] += ml[s] * ml[s];
+                sum[1] += mr[s] * mr[s];
+            }
+        }
+        e->midi(0, off, 3);
+        renderMs(*e, 500);
+        return sum;
+    };
+    e->setTrackControl(pan, 0);
+    renderMs(*e, 100);
+    const auto left = hear();
+    e->setTrackControl(pan, 127);
+    renderMs(*e, 100);
+    const auto right = hear();
+    CHECK(left[0] > 4 * left[1]);
+    CHECK(right[1] > 4 * right[0]);
+    const auto sent = e->snapshot().programsSent;
+    e->setTrackControl(pan, 64);
+    e->selectNow(select, 7);  // the same preset restores its track settings
+    renderMs(*e, 500);
+    const auto centered = hear();
+    CHECK_EQ(e->snapshot().programsSent, sent + 1);
+    CHECK(centered[0] > centered[1] / 2 && centered[1] > centered[0] / 2);
+}
+
 TEST(engine_analog_waits_for_boot) {
     auto e = makeEngine();
     if (!e) return;

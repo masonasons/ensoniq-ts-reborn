@@ -30,7 +30,9 @@ std::unique_ptr<Engine> Engine::create(const ts::RomSet& roms, std::string& err,
     return std::unique_ptr<Engine>(new Engine(std::move(m)));
 }
 
-Engine::Engine(std::unique_ptr<ts::Machine> m) : m_(std::move(m)), ram_(m_->ramImage().size()) {}
+Engine::Engine(std::unique_ptr<ts::Machine> m) : m_(std::move(m)), ram_(m_->ramImage().size()) {
+    for (size_t i = 0; i < trackOverrides_.size(); ++i) trackOverrides_[i].value = kTrackControls[i].normal;
+}
 
 Engine::~Engine() {  // message thread, audio stopped: free what is still in a slot
     delete swapIn_.load();
@@ -55,6 +57,12 @@ bool Engine::loadRam(const std::vector<uint8_t>& img, std::string& err) {
     inParse_ = outParse_ = MidiParse{};
     booted_ = false;
     autoLoad_ = answerAutoLoad_ ? AutoLoad::Watch : AutoLoad::Off;
+    m_->setHostPatchSelection(ts::PatchSelection::PanelOrMidi);
+    effectsMix_ = ts::kFullEffectsMix;
+    busLevels_ = ts::kOriginalBusLevels;
+    restoreRunningStatus_ = false;
+    trackEdited_ = false;
+    for (size_t i = 0; i < trackOverrides_.size(); ++i) trackOverrides_[i] = {kTrackControls[i].normal, false};
     requested_ = current_ = -1;
     dirty_ = false;
     channel_ = 0;
@@ -115,6 +123,7 @@ void Engine::track(const MidiParse& p, bool fromIn) {
         select_[n++] = p.status;  // the status byte, also when the firmware sent the data alone
         select_[n++] = p.d[0];
         selectLen_ = n;
+        reapplyTrackControls();
     }
 }
 
@@ -169,6 +178,42 @@ void Engine::setAnalog(ts::Analog a, uint16_t raw) {
     wantSet_[i] = true;
 }
 
+void Engine::setTrackControl(size_t control, uint8_t value) {
+    auto& edit = trackOverrides_[control];
+    if (value == edit.value) return;
+    edit = {value, true};
+}
+
+void Engine::reapplyTrackControls() {
+    // DECISION A147: wait for the firmware's program/FX load to settle before sending overrides.
+    constexpr uint64_t kSelectWaitFrames = 70ull * ts::kCpuHz / 512'000;
+    nextTrackFrame_ = frames_ + kSelectWaitFrames;
+    trackEdited_ = false;
+    for (size_t i = 0; i < trackOverrides_.size(); ++i)
+        trackOverrides_[i].pending = trackOverrides_[i].value != kTrackControls[i].normal;
+}
+
+void Engine::sendPendingTrackControl() {
+    // Leave the firmware's input queue to incoming MIDI, including an unfinished SysEx or controller.
+    if (frames_ < nextTrackFrame_ || midiCount_ != 0 || inParse_.sysex || inParse_.n != 0 ||
+        m_->duart().rxQueued(ts::kMidiChannel) != 0) return;
+
+    for (size_t step = 0; step < trackOverrides_.size(); ++step) {
+        const auto i = (nextTrackControl_ + step) % trackOverrides_.size();
+        auto& edit = trackOverrides_[i];
+        if (!edit.pending) continue;
+        for (const auto byte : {static_cast<uint8_t>(0xB0 | channel_), kTrackControls[i].midiCC, edit.value})
+            m_->midiIn(byte);
+        restoreRunningStatus_ = true;
+        edit.pending = false;
+        trackEdited_ = true;
+        nextTrackControl_ = (i + 1) % trackOverrides_.size();
+        constexpr uint64_t kSpacingFrames = 5ull * ts::kCpuHz / 512'000;
+        nextTrackFrame_ = frames_ + kSpacingFrames;
+        return;
+    }
+}
+
 void Engine::sendSelect(const uint8_t* b, int n) {
     MidiParse p;  // the bytes go into the machine and through the tracker, as if sent from outside
     sending_ = true;
@@ -188,14 +233,16 @@ void Engine::blockStart() {
         dirty_ = true;
     }
     if (!booted_) return;
+    m_->setHostPatchSelection(hostPatchSelection_);
+    rampBusLevels_ = busLevels_ != targetBusLevels_;
     if (dirty_) {
         // DECISION A105: at the boot's end the restored select goes out once when it selects the request,
         // even for program 0: the boot leaves U0-0, and R2-0 differs from it only in its bank.
         const bool restore = setSelLen_ > 0 && setSelProgram_ == requested_;
         // DECISION A142: a preset's bytes go out even on the current program number, unless they are the selection.
-        const bool force = forceSelect_ && restore &&
-                           !(selectLen_ == setSelLen_ && std::equal(setSel_.begin(), setSel_.begin() + setSelLen_,
-                                                                     select_.begin()));
+        const bool same = selectLen_ == setSelLen_ &&
+                          std::equal(setSel_.begin(), setSel_.begin() + setSelLen_, select_.begin());
+        const bool force = forceSelect_ && restore && (trackEdited_ || !same);
         forceSelect_ = false;
         if (requested_ >= 0 && (requested_ != current_ || (bootEnd && restore) || force)) {
             if (restore) {
@@ -213,6 +260,7 @@ void Engine::blockStart() {
         const auto a = static_cast<ts::Analog>(i);
         if (wantSet_[i] && m_->analog(a) != wantAnalog_[i]) m_->setAnalog(a, wantAnalog_[i]);
     }
+    sendPendingTrackControl();
 }
 
 void Engine::setAnswerAutoLoad(bool on) {
@@ -494,6 +542,10 @@ void Engine::apply(const Event& e) {
 void Engine::feedMidi(uint64_t upTo) {
     while (midiNext_ < midiCount_ && midi_[midiNext_].frame <= upTo) {
         const uint8_t b = midi_[midiNext_++].byte;
+        if (restoreRunningStatus_ && b < 0xF8) {
+            if (b < 0x80 && inParse_.status != 0) m_->midiIn(inParse_.status);
+            restoreRunningStatus_ = false;
+        }
         m_->midiIn(b);
         if (inParse_.feed(b)) track(inParse_, true);
     }
@@ -594,7 +646,17 @@ void Engine::renderPiece(float* const out[kChannels], int frames) {
     while (out_.size() < want) {
         feedMidi(blockFrame_);
         ts::Audio a;
-        m_->runFrame(a);
+        // DECISION A146: ramp by a percentage point per machine frame to avoid a step in the output.
+        if (booted_) effectsMix_ += std::clamp(targetEffectsMix_ - effectsMix_, -1, 1);
+        if (rampBusLevels_) {
+            rampBusLevels_ = false;
+            for (size_t i = 0; i < busLevels_.size(); ++i) {
+                const int step = std::clamp(int(targetBusLevels_[i]) - busLevels_[i], -1, 1);
+                busLevels_[i] = static_cast<uint8_t>(busLevels_[i] + step);
+                rampBusLevels_ |= busLevels_[i] != targetBusLevels_[i];
+            }
+        }
+        m_->runFrame(a, effectsMix_, busLevels_);
         ++blockFrame_;
         ++frames_;
         const int16_t s[kChannels] = {a.mainL, a.mainR, a.auxL, a.auxR};
