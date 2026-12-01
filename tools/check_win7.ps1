@@ -21,10 +21,20 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path $cfg))) {
     }
 }
 
-$dumpbin = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
-    Select-Object -First 1
+# dumpbin from any Visual Studio or Build Tools install: vswhere knows them all (CI's Enterprise is under Program Files,
+# Build Tools under Program Files (x86)).
+$dumpbin = $null
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $vswhere) {
+    $dumpbin = & $vswhere -products * -latest -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+}
+if (-not $dumpbin) {
+    $dumpbin = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe",
+        "$env:ProgramFiles\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty FullName
+}
 if (-not $dumpbin) { throw 'dumpbin.exe not found (Visual Studio C++ build tools)' }
-$imports = & $dumpbin.FullName /nologo /imports (Resolve-Path $Binary)
+$imports = & $dumpbin /nologo /imports (Resolve-Path $Binary)
 $problems = @()
 $functions = 0
 $dll = $null
