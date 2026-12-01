@@ -31,7 +31,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}   # VERSION in app/CMakeLists.txt, e.g. 0.1.0 (the folders' names)
       name: ${{ steps.v.outputs.name }}         # the release's name: the tag without its v, e.g. 0.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Read the version (and check it against the tag)
         id: v
         run: |
@@ -59,8 +59,14 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
+      # The CMake this project is built with (4.5.1): the runner's older one has no MSVC flag for the C23 that Prism's
+      # C sources ask for, and stops at configure.
+      - name: Install CMake 4.5.1
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: 4.5.1
       # The build folder of the latest run (JUCE, Prism, the ASIO SDK and YY-Thunks downloads, and the compiled code).
       # The key leaves out app/CMakeLists.txt's version line by hashing the build scripts only.
       - name: Cache the build folder
@@ -112,8 +118,14 @@ jobs:
     runs-on: macos-latest   # Apple Silicon: the Mac build is arm64 only (A134)
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
+      # The CMake this project is built with (4.5.1): the runner's older one has no MSVC flag for the C23 that Prism's
+      # C sources ask for, and stops at configure.
+      - name: Install CMake 4.5.1
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: 4.5.1
       - name: Install Ninja
         run: brew install ninja
 
