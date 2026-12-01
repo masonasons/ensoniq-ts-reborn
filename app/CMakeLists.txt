@@ -35,7 +35,7 @@ endif()
 
 juce_add_plugin(TSReborn
   PRODUCT_NAME "TS Reborn"
-  VERSION 1.0.0
+  VERSION 0.1.0  # DECISION A150: this fork's own numbering; a v0.1 (or v0.1.0) tag releases it (.github/workflows)
   BUNDLE_ID com.tsreborn.tsreborn
   COMPANY_NAME "TS Reborn"
   PLUGIN_MANUFACTURER_CODE Tsre

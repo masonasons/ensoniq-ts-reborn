@@ -1265,3 +1265,10 @@ Plan 4's engine and app (TS Reborn). Where a KS-32 Reborn decision is carried ov
 - Evidence: the format and import tests check RIFF boundaries, byte preservation, repeat import and rejection without partial replacement. The opt-in capture check loads a sampled sound through the firmware storage menu, writes NKS and plays it from a fresh plug-in with the source image absent.
 - Confidence: high for state, preset format and verified import. Native dialog and spoken feedback require manual host verification.
 - Status: implemented.
+
+## A150: Releases from CI, and version 0.1
+- Options: release folders built by hand on each system (A126) and uploaded, or built by GitHub Actions on a tag, as the user's HS2 Port does (`.github/workflows/release.yml` there); this fork's version: upstream's 1.0.0, or a numbering of its own.
+- Choice: the workflow, the user's request (2026-12-01): `.github/workflows/release.yml` runs on a `v*` tag or by hand. A version job reads VERSION from `app/CMakeLists.txt` and stops a tag that does not match it (`v0.1` stands for 0.1.0). Windows (`windows-2022`, Visual Studio 2022 as `tools\dist.ps1` expects): `dist.ps1` (ASIO required, the SDK downloaded), `check_win7.ps1` on the program, `tsrpresets` and the VST3 module, the app checks with `TSR_RELEASE_VST3` on the release VST3, then a zip. Mac (`macos-latest`, Apple Silicon): `tools/dist.sh` with Ninja, `codesign --verify --deep --strict` and the six ROMs in each bundle, then a `ditto` zip. A tag build publishes the two zips as a GitHub release; a hand run keeps them as workflow artifacts. The build folders are cached per runner. Unlike the HS2 Port there is no Developer ID signing, notarization or installer: the repository has no Apple certificates, and A134 ships ad hoc signed bundles. VERSION is 0.1.0, the user's choice of 0.1 for the first release of this fork.
+- Evidence: the HS2 Port's workflow; the local release runs of this session (`dist.ps1`, `check_win7.ps1`, the release VST3 check; the Mac's `dist.sh` and `codesign --verify`).
+- Confidence: Medium until the first tagged run passes on GitHub's runners.
+- Status: Implemented (2026-12-01).

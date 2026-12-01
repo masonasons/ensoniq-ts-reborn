@@ -1,0 +1,180 @@
+name: Release
+
+# Builds TS Reborn for Windows (Standalone, VST3, tsrpresets; x64, Windows 7 SP1 to 11) with tools\dist.ps1 and for the
+# Mac (Standalone, VST3, AU, tsrpresets; Apple Silicon, macOS 11 or later) with tools/dist.sh, after the user's HS2 Port
+# (.github/workflows/release.yml). DECISION A150.
+#
+# A tag v<version> (v0.1 or v0.1.0 for VERSION 0.1.0 in app/CMakeLists.txt; the tag must match it) publishes the two
+# release folders as zips in a GitHub release. Run by hand (Actions, Release, Run workflow) it builds the zips as
+# workflow artifacts and releases nothing.
+#
+# Each zip is the release folder of A126: the programs and plugins with the six ROMs (in git, roms/) beside the
+# program and inside each package. The Mac bundles are signed ad hoc only (A134), so a downloaded copy needs
+# `xattr -dr com.apple.quarantine` once; the Windows binaries are not code signed.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}   # VERSION in app/CMakeLists.txt, e.g. 0.1.0 (the folders' names)
+      name: ${{ steps.v.outputs.name }}         # the release's name: the tag without its v, e.g. 0.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the version (and check it against the tag)
+        id: v
+        run: |
+          VERSION="$(sed -nE 's/^ *VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' app/CMakeLists.txt | head -1)"
+          [ -n "$VERSION" ] || { echo "::error::No VERSION in app/CMakeLists.txt"; exit 1; }
+          NAME="$VERSION"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            NAME="${GITHUB_REF_NAME#v}"
+            # v0.1 stands for 0.1.0: the tag padded to three parts must be VERSION.
+            PADDED="$NAME"
+            while [ "$(echo "$PADDED" | tr -cd . | wc -c)" -lt 2 ]; do PADDED="$PADDED.0"; done
+            if [ "$PADDED" != "$VERSION" ]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION $VERSION in app/CMakeLists.txt."
+              exit 1
+            fi
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION, release $NAME"
+
+  windows:
+    needs: version
+    # Visual Studio 2022, as tools\dist.ps1's generator, with the ATL component Prism needs (A132); the binaries it
+    # makes are checked against Windows 7's export lists below (A141).
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      # The build folder of the latest run (JUCE, Prism, the ASIO SDK and YY-Thunks downloads, and the compiled code).
+      # The key leaves out app/CMakeLists.txt's version line by hashing the build scripts only.
+      - name: Cache the build folder
+        uses: actions/cache@v4
+        with:
+          path: build-dist
+          key: build-windows-${{ hashFiles('CMakeLists.txt', 'tools/dist.ps1') }}-${{ github.run_id }}
+          restore-keys: build-windows-${{ hashFiles('CMakeLists.txt', 'tools/dist.ps1') }}-
+
+      # ASIO is required (A140): with no SDK on the runner the configure downloads Steinberg's, pinned by SHA-256.
+      - name: Build the release folder
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tools\dist.ps1
+
+      - name: Check the binaries against Windows 7 (A141)
+        shell: pwsh
+        run: |
+          $out = "dist\TS Reborn-${{ needs.version.outputs.version }}"
+          foreach ($b in "$out\TS Reborn.exe", "$out\tsrpresets.exe",
+                         "$out\TS Reborn.vst3\Contents\x86_64-win\TS Reborn.vst3") {
+            powershell -ExecutionPolicy Bypass -File tools\check_win7.ps1 $b -BuildDir build-dist
+            if ($LASTEXITCODE) { throw "$b imports something Windows 7 does not have" }
+          }
+
+      # The app checks, headless, with the release VST3 also loaded on its own ROMs (A125): built in the same folder.
+      - name: Run the app checks on the release
+        shell: pwsh
+        run: |
+          cmake --build build-dist --config Release --target TSReborn_AppTests
+          if ($LASTEXITCODE) { throw 'the app checks did not build' }
+          $env:TSR_RELEASE_VST3 = (Resolve-Path "dist\TS Reborn-${{ needs.version.outputs.version }}\TS Reborn.vst3").Path
+          & build-dist\app\TSReborn_AppTests_artefacts\Release\TSReborn_AppTests.exe
+          if ($LASTEXITCODE) { throw 'the app checks failed' }
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\TS Reborn-${{ needs.version.outputs.version }}" `
+            -DestinationPath "dist\TS-Reborn-${{ needs.version.outputs.name }}-Windows.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TS-Reborn-${{ needs.version.outputs.name }}-Windows
+          path: dist/TS-Reborn-${{ needs.version.outputs.name }}-Windows.zip
+          if-no-files-found: error
+
+  mac:
+    needs: version
+    runs-on: macos-latest   # Apple Silicon: the Mac build is arm64 only (A134)
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Cache the build folder
+        uses: actions/cache@v4
+        with:
+          path: build-dist-mac
+          key: build-mac-${{ hashFiles('CMakeLists.txt', 'tools/dist.sh') }}-${{ github.run_id }}
+          restore-keys: build-mac-${{ hashFiles('CMakeLists.txt', 'tools/dist.sh') }}-
+
+      - name: Build the release folder
+        run: tools/dist.sh
+
+      - name: Check the bundles
+        run: |
+          cd "dist/TS Reborn-${{ needs.version.outputs.version }}-macos"
+          for b in "TS Reborn.app" "TS Reborn.vst3" "TS Reborn.component"; do
+            codesign --verify --deep --strict "$b"
+            n=$(ls "$b/Contents/Resources/roms/os" "$b/Contents/Resources/roms/waves" | grep -c '\.bin$')
+            [ "$n" = 6 ] || { echo "::error::$b holds $n ROMs, not 6"; exit 1; }
+            echo "$b: signature ok, 6 ROMs"
+          done
+          file "TS Reborn.app/Contents/MacOS/TS Reborn" tsrpresets
+
+      # ditto keeps the bundles and their signatures as the Mac's own Archive Utility unpacks them.
+      - name: Zip
+        run: |
+          cd dist
+          ditto -c -k --keepParent "TS Reborn-${{ needs.version.outputs.version }}-macos" \
+            "TS-Reborn-${{ needs.version.outputs.name }}-Mac.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TS-Reborn-${{ needs.version.outputs.name }}-Mac
+          path: dist/TS-Reborn-${{ needs.version.outputs.name }}-Mac.zip
+          if-no-files-found: error
+
+  release:
+    needs: [version, windows, mac]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.version.outputs.name }}
+        run: |
+          ls -la artifacts
+          cat > notes.md <<EOF
+          TS Reborn $NAME, an emulator of the Ensoniq TS-10 that runs its own OS v3.10.
+
+          - **Windows 7 SP1 to 11 (64-bit):** TS-Reborn-$NAME-Windows.zip: the Standalone (with ASIO), the VST3 and tsrpresets. Unzip anywhere and run TS Reborn.exe, or copy TS Reborn.vst3 to C:\\Program Files\\Common Files\\VST3.
+          - **Mac (Apple Silicon, macOS 11 or later):** TS-Reborn-$NAME-Mac.zip: the Standalone, the VST3, the AU and tsrpresets. The bundles are signed ad hoc only: after unzipping, run \`xattr -dr com.apple.quarantine\` on TS Reborn.app, TS Reborn.vst3 and TS Reborn.component once. Copy the VST3 to ~/Library/Audio/Plug-Ins/VST3 and the AU to ~/Library/Audio/Plug-Ins/Components.
+
+          Each package holds the six ROMs it needs. APP-GUIDE.md in the zip covers speech, the keys, the presets and the rest.
+          EOF
+          gh release create "$GITHUB_REF_NAME" artifacts/*.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "TS Reborn $NAME" --notes-file notes.md --generate-notes
